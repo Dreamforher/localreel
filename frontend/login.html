@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>登录映库</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/assets/styles.css">
+</head>
+<body class="login">
+  <form id="login">
+    <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
+        <defs><linearGradient id="brand-blue" x2=".85" y2="1">
+          <stop stop-color="#60baff"/><stop offset=".5" stop-color="#3276fb"/><stop offset="1" stop-color="#5543df"/>
+        </linearGradient></defs>
+        <rect width="32" height="32" rx="9" fill="url(#brand-blue)"/>
+        <path fill="#fff" fill-opacity=".3" d="M7 7l14 9L7 25z"/>
+        <path fill="#fff" d="M12 9q0-2 2-1l11 7q1.5 1 0 2l-11 7q-2 1-2-1z"/>
+      </svg>
+    <h1>映库</h1>
+    <p class="subtitle">纯离线局域网本地影片库</p>
+    <label>访问密码<input type="password" autocomplete="current-password" required autofocus></label>
+    <button class="btn-primary">登录</button>
+    <p role="alert"></p>
+  </form>
+  <script src="/assets/login.js"></script>
+</body>
+</html>

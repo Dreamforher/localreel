@@ -1,0 +1,5 @@
+fastapi>=0.121,<1
+uvicorn>=0.34,<1
+segno>=1.6,<2
+itsdangerous>=2.2,<3
+Pillow>=10,<12

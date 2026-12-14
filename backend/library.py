@@ -1,0 +1,462 @@
+import hashlib
+import json
+import random
+from typing import Annotated, Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from pydantic import BaseModel, Field, StrictInt
+
+from .db import cached_aggregate, database, natural_key, now, one
+from .paths import BASELINE_PLAYABLE_EXTS, EXTENDED_MEDIA_EXTS
+
+router = APIRouter(prefix="/api")
+JOIN = " FROM videos v JOIN roots r ON r.id=v.root_id "
+COLS = "v.*,r.name AS root_name,r.path AS root_path,r.is_available"
+Sort = Literal["name", "size", "mtime", "last_played_at", "duration", "play_count", "rating", "random"]
+TagList = Annotated[list[str] | None, Query()]
+Nonnegative = Annotated[float | None, Query(ge=0, allow_inf_nan=False)]
+ByteSize = Annotated[int | None, Query(ge=0, le=2**63 - 1)]
+RESOLUTION = """CASE
+    WHEN coalesce(width,0)<=0 OR coalesce(height,0)<=0 THEN 'unknown'
+    WHEN min(width,height)>=2160 OR max(width,height)>=3840 THEN '4k'
+    WHEN min(width,height)>=1080 OR max(width,height)>=1920 THEN '1080p'
+    WHEN min(width,height)>=720 OR max(width,height)>=1280 THEN '720p'
+    ELSE 'sd' END"""
+
+
+def filters(
+    root_id: int | None = None,
+    folder: str = "",
+    include_subfolders: bool = True,
+    q: str = "",
+    favorite_only: bool = False,
+    tags: TagList = None,
+    exclude_tags: TagList = None,
+    tag_mode: Literal["and", "or"] = "and",
+    match_folder: bool = False,
+    min_duration: Nonnegative = None,
+    max_duration: Nonnegative = None,
+    duration_unknown: bool = False,
+    min_size: ByteSize = None,
+    max_size: ByteSize = None,
+    resolution: Literal["4k", "1080p", "720p", "sd", "unknown"] | None = None,
+    min_rating: Annotated[int | None, Query(ge=1, le=5)] = None,
+    rating: Annotated[int | None, Query(ge=0, le=5)] = None,
+    played_state: Literal["all", "played", "unplayed", "resumable"] = "all",
+    online_only: bool = False,
+    thumb_status: Literal["all", "ready", "failed", "pending"] = "all",
+    ext_group: Literal["all", "baseline", "extended"] = "all",
+):
+    parts = ["r.is_configured=1", "v.status='active'"]
+    args = []
+
+    def require(condition, *values):
+        parts.append(condition)
+        args.extend(values)
+
+    if root_id is not None:
+        require("r.id=?", root_id)
+    if not include_subfolders:
+        require("v.folder_rel_path=?", folder)
+    elif folder:
+        require("(v.folder_rel_path=? OR instr(v.folder_rel_path,?)=1)", folder, folder + "/")
+    tag_sql = "SELECT 1 FROM video_tags vt JOIN tags t ON vt.tid=t.id WHERE vt.vid=v.id AND "
+    for word in q.casefold().split():
+        fields = [
+            "instr(fold(v.filename),?)",
+            "instr(fold(v.notes),?)",
+            "EXISTS(" + tag_sql + "instr(t.key,?))",
+        ]
+        if match_folder:
+            fields.append("instr(fold(v.folder_rel_path),?)")
+        require("(" + " OR ".join(fields) + ")", *([word] * len(fields)))
+    for group, exclude in ((tags, False), (exclude_tags, True)):
+        keys = list(dict.fromkeys(tag.strip().casefold() for tag in group or []))
+        if keys:
+            tests = ["EXISTS(" + tag_sql + "t.key=?)"] * len(keys)
+            joiner = " OR " if exclude or tag_mode == "or" else " AND "
+            require(("NOT (" if exclude else "(") + joiner.join(tests) + ")", *keys)
+    if favorite_only:
+        require("v.is_favorite=1")
+    if online_only:
+        require("r.is_available=1")
+    if duration_unknown:
+        require("coalesce(v.duration_sec,0)<=0")
+    elif min_duration is not None or max_duration is not None:
+        require("v.duration_sec>0")
+        if min_duration is not None:
+            require("v.duration_sec>=?", min_duration)
+        if max_duration is not None:
+            require("v.duration_sec<=?", max_duration)
+    if min_size is not None:
+        require("v.size_bytes>=?", min_size)
+    if max_size is not None:
+        require("v.size_bytes<=?", max_size)
+    if resolution:
+        require(RESOLUTION + "=?", resolution)
+    if min_rating is not None:
+        require("v.rating>=?", min_rating)
+    if rating == 0:
+        require("v.rating IS NULL")
+    elif rating:
+        require("v.rating=?", rating)
+    if played_state != "all":
+        require(
+            {"played": "v.play_count>0", "unplayed": "v.play_count=0", "resumable": "v.last_position_sec>3"}[
+                played_state
+            ]
+        )
+    if thumb_status != "all":
+        require("v.thumb_status=?", thumb_status)
+    if ext_group != "all":
+        extensions = BASELINE_PLAYABLE_EXTS if ext_group == "baseline" else EXTENDED_MEDIA_EXTS
+        require("v.ext IN (" + ",".join("?" for _ in extensions) + ")", *extensions)
+    return " WHERE " + " AND ".join(parts), args
+
+
+def tagged(db, rows):
+    items = {r["id"]: {**r, "tags": [], "tag_ids": []} for r in rows}
+    for item in items.values():
+        item.pop("natural_sort_key", None)
+    if items:
+        marks = ",".join("?" for _ in items)
+        for vid, tid, name in db.execute(
+            f"SELECT vid,tid,name FROM video_tags JOIN tags ON tid=id WHERE vid IN ({marks}) ORDER BY key",
+            list(items),
+        ):
+            items[vid]["tags"].append(name)
+            items[vid]["tag_ids"].append(tid)
+    return list(items.values())
+
+
+@router.get("/videos")
+def videos(
+    selection=Depends(filters),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(48, ge=1, le=120),
+    sort: Sort = "name",
+    order: Literal["asc", "desc"] | None = None,
+    seed: str = "1",
+    cursor: str | None = None,
+):
+    with database() as db:
+        db.execute("BEGIN")
+        return video_page(db, selection, page, page_size, sort, order, seed, cursor)
+
+
+def order_by(db, sort, order, seed):
+    db.create_function(
+        "shuffle",
+        1,
+        lambda vid: hashlib.blake2s(f"{seed}/{vid}".encode(), digest_size=8).digest(),
+        deterministic=True,
+    )
+    key = {
+        "name": "natural_sort_key",
+        "size": "size_bytes",
+        "mtime": "mtime",
+        "last_played_at": "CASE WHEN play_count>0 THEN last_played_at END",
+        "duration": "CASE WHEN duration_sec>0 THEN duration_sec END",
+        "play_count": "play_count",
+        "rating": "rating",
+        "random": "shuffle(v.id)",
+    }[sort]
+    direction = "DESC" if order == "desc" or (order is None and sort == "last_played_at") else "ASC"
+    return f"{key} {direction} NULLS LAST,v.id"
+
+
+def video_page(db, selection, page, page_size, sort, order, seed, cursor):
+    where, args = selection
+    total = db.execute("SELECT count(*)" + JOIN + where, args).fetchone()[0]
+    revision = db.execute("SELECT value FROM library_revision").fetchone()[0]
+    version = hashlib.blake2s(json.dumps([revision, where, args, sort, order, seed]).encode(),
+                              digest_size=12).hexdigest()
+    result = dict(total=total, query_version=version, next_cursor=None, items=[])
+    offset = (page - 1) * page_size
+    if cursor:
+        token, _, raw = cursor.partition(".")
+        if sort != "name" or token != version or not raw.isdecimal() or len(raw) > 19 or int(raw) >= 2**63:
+            raise HTTPException(409, "查询已变化，请从第一页重新加载")
+        anchor = db.execute("SELECT natural_sort_key FROM videos WHERE id=?", (int(raw),)).fetchone()
+        if not anchor:
+            raise HTTPException(409, "影片已变动，请刷新列表")
+        # Ties use ascending ID in both directions, as in the original page API.
+        if order == "desc":
+            where += " AND natural_sort_key<=? AND (natural_sort_key<? OR v.id>?)"
+            args = [*args, anchor[0], anchor[0], int(raw)]
+        else:
+            where += " AND (natural_sort_key,v.id)>(?,?)"
+            args = [*args, anchor[0], int(raw)]
+        offset = 0
+    if offset >= total:
+        return result
+    ordering = order_by(db, sort, order, seed)
+    rows = db.execute(
+        "SELECT " + COLS + JOIN + where + f" ORDER BY {ordering} LIMIT ? OFFSET ?",
+        [*args, page_size + 1, offset],
+    ).fetchall()
+    result["items"] = tagged(db, rows[:page_size])
+    if sort == "name" and len(rows) > page_size:
+        result["next_cursor"] = f"{version}.{rows[page_size - 1]['id']}"
+    return result
+
+
+def active_video(db, vid):
+    return one(
+        db, "SELECT " + COLS + JOIN + " WHERE v.id=? AND r.is_configured AND v.status='active'", (vid,)
+    )
+
+
+@router.get("/videos/{vid:int}")
+def details(vid: int, request: Request):
+    with database() as db:
+        db.execute("BEGIN")
+        item = tagged(db, [active_video(db, vid)])[0]
+        item["play_generation"] = db.execute(
+            "SELECT coalesce((SELECT generation FROM play_generations WHERE vid=?),0)", (vid,)
+        ).fetchone()[0]
+        item["cover_pending"] = request.app.state.media.is_pending(vid)
+        return item
+
+
+@router.get("/videos/random-queue")
+def queue(selection=Depends(filters), include_extended: bool = False, ext_group: str = "all"):
+    where, args = selection
+    if not include_extended and ext_group == "all":
+        where += " AND v.ext IN (" + ",".join("?" for _ in BASELINE_PLAYABLE_EXTS) + ")"
+        args = [*args, *BASELINE_PLAYABLE_EXTS]
+    with database() as db:
+        ids = [r[0] for r in db.execute("SELECT v.id" + JOIN + where + " AND is_available", args)]
+    random.shuffle(ids)
+    return {"ids": ids}
+
+
+Identifier = Annotated[StrictInt, Field(ge=1, le=2**63 - 1)]
+
+
+class Delta(BaseModel, extra="forbid"):
+    is_favorite: bool | None = None
+    rating: Annotated[StrictInt, Field(ge=1, le=5)] | None = None
+    add_tag_ids: list[Identifier] = Field(default_factory=list)
+    remove_tag_ids: list[Identifier] = Field(default_factory=list)
+    add_tag_names: list[str] = Field(default_factory=list)
+
+
+class Meta(Delta):
+    notes: str | None = None
+    tags: list[str] | None = None
+
+
+class Batch(Delta):
+    video_ids: list[Identifier]
+
+
+def tag_id(db, name):
+    key = name.casefold()
+    # Legacy tags.id is an INTEGER PRIMARY KEY without AUTOINCREMENT. Never
+    # recycle a merged or deleted id, even if it was the largest rowid.
+    db.execute("INSERT OR IGNORE INTO tags(id,name,key) SELECT tag_max+1,?,? FROM change_state", (name, key))
+    return db.execute("SELECT id FROM tags WHERE key=?", (key,)).fetchone()[0]
+
+
+def apply_meta(db, vids, body):
+    fields = body.model_fields_set
+    if "tags" in fields and fields & {"add_tag_ids", "remove_tag_ids", "add_tag_names"}:
+        raise HTTPException(400, "整套标签与差量标签不能同时提交")
+    if not vids:
+        return
+    adding = set(body.add_tag_ids)
+    removing = set(body.remove_tag_ids)
+    for tid in adding | removing:
+        if not db.execute("SELECT 1 FROM tags WHERE id=?", (tid,)).fetchone():
+            raise HTTPException(409, "标签已经合并或删除，请刷新后重试")
+    replacing = getattr(body, "tags", None) is not None
+    names = body.tags if replacing else body.add_tag_names
+    adding.update(tag_id(db, name.strip()) for name in names if name.strip())
+    if adding & removing:
+        raise HTTPException(400, "不能同时增减同一标签")
+    changes = {
+        k: getattr(body, k)
+        for k in ("notes", "is_favorite", "rating")
+        if k in fields and (k == "rating" or getattr(body, k) is not None)
+    }
+    changes["updated_at"] = now()
+    sql = "UPDATE videos SET " + ",".join(k + "=?" for k in changes) + " WHERE id=?"
+    db.executemany(sql, [(*changes.values(), vid) for vid in vids])
+    for vid in vids:
+        if replacing:
+            db.execute("DELETE FROM video_tags WHERE vid=?", (vid,))
+        db.executemany("DELETE FROM video_tags WHERE vid=? AND tid=?", [(vid, t) for t in removing])
+        db.executemany("INSERT OR IGNORE INTO video_tags VALUES(?,?)", [(vid, t) for t in adding])
+
+
+@router.patch("/videos/{vid}/meta")
+def meta(vid: int, body: Meta):
+    with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        active_video(db, vid)
+        before = revisions(db)
+        apply_meta(db, [vid], body)
+        return dict(tagged(db, [active_video(db, vid)])[0], before=before, after=revisions(db))
+
+
+def revisions(db):
+    return dict(db.execute("SELECT structural,value AS revision FROM change_state,library_revision").fetchone())
+
+
+@router.post("/videos/batch-meta")
+def batch_meta(body: Batch):
+    if not 1 <= len(body.video_ids) <= 200:
+        raise HTTPException(400, "每批请选择 1 至 200 部影片")
+    ids = list(dict.fromkeys(body.video_ids))
+    with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        marks = ",".join("?" for _ in ids)
+        valid = {
+            row[0]
+            for row in db.execute(
+                "SELECT v.id" + JOIN + f"WHERE r.is_configured AND status='active' AND v.id IN ({marks})", ids
+            )
+        }
+        apply_meta(db, valid, body)
+        return {"updated": len(valid), "skipped_ids": [vid for vid in ids if vid not in valid]}
+
+
+@router.get("/tags")
+def tags(scope: Literal["active", "all"] = "active", sort: Literal["name", "count"] = "name"):
+    sql = """SELECT t.id,t.name,count(vid) AS count FROM tags t LEFT JOIN video_tags ON tid=t.id"""
+    if scope == "active":
+        sql = """SELECT t.name,count(vid) AS count FROM tags t JOIN video_tags ON tid=t.id
+            JOIN videos v ON vid=v.id JOIN roots r ON r.id=v.root_id WHERE v.status='active' AND r.is_configured"""
+    with database() as db:
+        return [
+            dict(r)
+            for r in db.execute(
+                sql + " GROUP BY t.id ORDER BY " + ("count DESC," if sort == "count" else "") + "t.key"
+            )
+        ]
+
+
+class TagName(BaseModel):
+    name: str
+
+
+@router.post("/tags", status_code=201)
+def create_tag(body: TagName):
+    name = body.name.strip()
+    if not name:
+        raise HTTPException(400, "标签名不能为空")
+    with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        if db.execute("SELECT 1 FROM tags WHERE key=?", (name.casefold(),)).fetchone():
+            raise HTTPException(409, "标签已存在")
+        return {"id": tag_id(db, name), "name": name, "count": 0}
+
+
+def preview(db, source_id, target_id=None, name=None):
+    if name is not None:
+        name = name.strip()
+        if not name or target_id is not None:
+            raise HTTPException(400, "请输入新名称或选择合并目标")
+        existing = db.execute("SELECT id FROM tags WHERE key=?", (name.casefold(),)).fetchone()
+        if existing and existing[0] != source_id:
+            target_id = existing[0]
+    elif source_id == target_id:
+        raise HTTPException(400, "不能合并到自身")
+
+    def snapshot(tid):
+        row = db.execute("SELECT name FROM tags WHERE id=?", (tid,)).fetchone()
+        if not row:
+            raise HTTPException(409, "标签已变化，请重新预览")
+        vids = [v[0] for v in db.execute("SELECT vid FROM video_tags WHERE tid=? ORDER BY vid", (tid,))]
+        return {"id": tid, "name": row[0], "count": len(vids)}, vids
+
+    source, src = snapshot(source_id)
+    target, dst = snapshot(target_id) if target_id is not None else (None, [])
+    # Bind to actual memberships, including changes that leave counts equal.
+    digest = hashlib.sha256(json.dumps([source, src, target, dst, name]).encode()).hexdigest()
+    return {
+        "source": source,
+        "target": target,
+        "name": name,
+        "count": len(src),
+        "merged_count": len(set(src) | set(dst)),
+        "baseline": digest,
+    }
+
+
+@router.get("/tags/{tid}/impact")
+def impact(tid: int, target_id: int | None = None, name: str | None = None):
+    with database() as db:
+        db.execute("BEGIN")
+        return preview(db, tid, target_id, name)
+
+
+class Rename(TagName):
+    baseline: str
+
+
+class Merge(BaseModel):
+    source_id: Identifier
+    target_id: Identifier
+    baseline: str
+
+
+def checked_preview(db, source_id, baseline, **operation):
+    plan = preview(db, source_id, **operation)
+    if plan["baseline"] != baseline:
+        raise HTTPException(409, "标签或关联已变化，请重新预览")
+    return plan
+
+
+@router.delete("/tags/{tid}")
+def delete_tag(tid: int, baseline: str):
+    with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        plan = checked_preview(db, tid, baseline)
+        db.execute("DELETE FROM tags WHERE id=?", (tid,))
+        return {"deleted": plan["source"], "affected": plan["count"]}
+
+
+def commit_tag(source_id, baseline, **operation):
+    with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        plan = checked_preview(db, source_id, baseline, **operation)
+        if plan["target"]:
+            db.execute(
+                "INSERT OR IGNORE INTO video_tags SELECT vid,? FROM video_tags WHERE tid=?",
+                (plan["target"]["id"], source_id),
+            )
+            db.execute("DELETE FROM tags WHERE id=?", (source_id,))
+        else:
+            name = plan["name"]
+            db.execute("UPDATE tags SET name=?,key=? WHERE id=?", (name, name.casefold(), source_id))
+        return plan
+
+
+@router.patch("/tags/{tid}")
+def rename_tag(tid: int, body: Rename):
+    return commit_tag(tid, body.baseline, name=body.name)
+
+
+@router.post("/tags/merge")
+def merge_tags(body: Merge):
+    return commit_tag(body.source_id, body.baseline, target_id=body.target_id)
+
+
+@router.get("/stats")
+def stats():
+    with database() as db:
+        db.execute("BEGIN")
+        return cached_aggregate(db, "stats", _stats)
+
+
+def _stats(db):
+    return dict(
+        db.execute(
+            """SELECT count(*) total,coalesce(sum(size_bytes),0) bytes,
+        coalesce(sum(is_favorite),0) favorites,coalesce(sum(play_count>0),0) played,
+        (SELECT count(*) FROM folders JOIN roots ON root_id=id WHERE is_configured) folders
+        FROM videos v JOIN roots r ON r.id=v.root_id WHERE status='active' AND is_configured"""
+        ).fetchone()
+    )

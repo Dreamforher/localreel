@@ -1,0 +1,1 @@
+"""Windows local media library."""

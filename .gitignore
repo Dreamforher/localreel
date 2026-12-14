@@ -1,0 +1,10 @@
+.venv/
+data/
+__pycache__/
+.pytest_cache/
+.test-temp/
+src-tauri/target/
+src-tauri/gen/
+debug.log
+映库设计对照/
+独立调研/

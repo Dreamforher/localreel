@@ -1,0 +1,5 @@
+{
+  "identifier": "startup",
+  "windows": ["main"],
+  "permissions": ["launch-service"]
+}

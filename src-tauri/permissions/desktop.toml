@@ -1,0 +1,9 @@
+[[permission]]
+identifier = "launch-service"
+description = "Start the local service from the bundled loading page"
+commands.allow = ["start_backend", "exit_startup"]
+
+[[permission]]
+identifier = "desktop-controls"
+description = "Expose desktop preferences and directory selection to the library"
+commands.allow = ["pick_folder", "get_autostart", "set_autostart", "desktop_info"]

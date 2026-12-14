@@ -1,0 +1,8 @@
+{
+  "identifier": "main-desktop",
+  "description": "Native controls for the local Rasbora window",
+  "windows": ["main"],
+  "remote": { "urls": ["http://127.0.0.1:8000/*", "http://localhost:8000/*"] },
+  "local": false,
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten", "desktop-controls"]
+}
