@@ -2,7 +2,8 @@
 setlocal
 cd /d "%~dp0"
 set "EXE=src-tauri\target\release\rasbora-desktop.exe"
-if exist "%EXE%" goto launch
+rem Use start-desktop.bat --rebuild after source changes.
+if /i not "%~1"=="--rebuild" if exist "%EXE%" goto launch
 set "PATH=%USERPROFILE%\.cargo\bin;%PATH%"
 cd src-tauri
 cargo build --release

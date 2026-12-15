@@ -1,8 +1,89 @@
 import sqlite3
+import stat
+from pathlib import Path
 from unittest.mock import patch
 import pytest
 from backend.db import database
 from test_catalog import add,items,ok
+
+
+@pytest.fixture
+def trashed(client, tmp_path):
+    folder = tmp_path / "films"
+    folder.mkdir()
+    original = folder / "one.mp4"
+    original.write_bytes(b"keep")
+    original.with_suffix(".srt").write_text("captions")
+    add(client, folder)
+    vid = items(client)[0]["id"]
+    ok(client.delete(f"/api/videos/{vid}"))
+    row, = ok(client.get("/api/trash"))
+    return f"/api/trash/{vid}/restore", folder / row["trash_rel_path"], original
+
+
+@pytest.mark.parametrize("code,expected", [(5, "权限"), (32, "占用"), (183, "同名")])
+def test_restore_conflict_details(client, trashed, code, expected):
+    url, source, target = trashed
+    with patch.object(Path, "rename", side_effect=OSError(0, "test", str(source), code)) as rename:
+        response = client.post(url)
+    assert response.status_code == 409
+    detail = response.json()["detail"]
+    assert expected in detail and ("占用" in detail) == (code == 32)
+    assert rename.call_count == (1 if code == 183 else 3)
+    assert source.read_bytes() == b"keep" and not target.exists()
+    with database() as db:
+        assert not db.execute("SELECT * FROM file_intents").fetchall()
+    ok(client.post(url))
+
+
+def test_restore_temporary_lock_and_busy_subtitle(client, trashed):
+    url, source, target = trashed
+    rename = Path.rename
+    attempts = []
+
+    def transient(path, dst):
+        if path == source:
+            attempts.append(path)
+            if len(attempts) == 1:
+                raise OSError(0, "temporary", str(source), 32)
+        return rename(path, dst)
+
+    with source.with_suffix(".srt").open("rb"), patch.object(Path, "rename", transient):
+        ok(client.post(url))
+    assert len(attempts) == 2 and target.read_bytes() == b"keep"
+    assert source.with_suffix(".srt").read_text() == "captions"
+    assert not ok(client.get("/api/trash"))
+
+
+def test_restore_parent_replaced_by_file(client, tmp_path):
+    root = tmp_path / "films"
+    folder = root / "album"
+    folder.mkdir(parents=True)
+    (folder / "test.mp4").write_bytes(b"keep")
+    add(client, root)
+    vid = items(client)[0]["id"]
+    ok(client.delete(f"/api/videos/{vid}"))
+    folder.rmdir()
+    folder.write_bytes(b"conflict")
+    response = client.post(f"/api/trash/{vid}/restore")
+    assert response.status_code == 409 and "目录" in response.json()["detail"]
+    assert "占用" not in response.json()["detail"]
+    assert folder.read_bytes() == b"conflict"
+    assert (root / ok(client.get("/api/trash"))[0]["trash_rel_path"]).read_bytes() == b"keep"
+
+
+def test_restore_windows_reader_and_readonly(client, trashed):
+    url, source, target = trashed
+    with source.open("rb"):
+        response = client.post(url)
+        assert response.status_code == 409 and "占用" in response.json()["detail"]
+    source.chmod(stat.S_IREAD)
+    try:
+        ok(client.post(url))
+        assert target.read_bytes() == b"keep"
+        assert target.stat().st_file_attributes & stat.FILE_ATTRIBUTE_READONLY
+    finally:
+        (target if target.exists() else source).chmod(stat.S_IWRITE)
 
 
 def test_detached_restore(client,tmp_path):

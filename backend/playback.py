@@ -91,6 +91,15 @@ def _media_file(vid: int):
     return path, row, st
 
 
+@router.api_route("/{vid}/download", methods=["GET", "HEAD"])
+def download(vid: int):
+    path, row, st = _media_file(vid)
+    fallback = f"video-{vid}{row['ext']}"
+    disposition = f'''attachment; filename="{fallback}"; filename*=UTF-8''{quote(path.name, safe="")}'''
+    return FileResponse(path, media_type=MEDIA[row["ext"]], stat_result=st,
+                        headers={"Content-Disposition": disposition})
+
+
 @router.api_route("/{vid}/stream", methods=["GET", "HEAD"])
 def stream(vid: int):
     path, row, st = _media_file(vid)
@@ -100,17 +109,22 @@ def stream(vid: int):
 SUBTITLE_LIMIT = 5 * 1024 * 1024
 
 
-def _subtitle(movie, row, name):
+def subtitle_suffix(movie, name):
     component(name)
     base, _, ext = name.rpartition(".")
     stem = movie.stem.casefold()
     if (ext.lower() not in {"srt", "vtt"} or
             not (base.casefold() == stem or base.casefold().startswith(stem + "."))):
         raise HTTPException(404, "字幕不匹配")
+    return next(name[i:] for i, char in enumerate(name) if char == "." and name[:i].casefold() == stem)
+
+
+def _subtitle(movie, row, name):
+    subtitle_suffix(movie, name)
     folder = row["rel_path"].rpartition("/")[0]
     path = checked(row, f"{folder}/{name}" if folder else name)
     st = path.lstat()
-    if not stat.S_ISREG(st.st_mode) or st.st_size > SUBTITLE_LIMIT:
+    if path.is_symlink() or not stat.S_ISREG(st.st_mode) or st.st_size > SUBTITLE_LIMIT:
         raise HTTPException(404, "字幕不可用")
     return path, st
 

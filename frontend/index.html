@@ -23,17 +23,22 @@
       </strong>
     </div>
     <div id="filters" data-glyph="search">
-      <input type="search" aria-label="搜索影片" aria-keyshortcuts="/ Control+k Meta+k" placeholder="搜索片名、标签、备注">
-      <kbd>⌘K</kbd>
+      <input type="search" aria-label="搜索影片" aria-keyshortcuts="/" placeholder="搜索片名、标签、备注">
+      <kbd> / </kbd>
       <button id="filter-toggle" popovertarget="refine"><span>筛选</span><span data-glyph="down"></span></button>
     </div>
     <nav id="actions" aria-label="片库操作">
       <button id="random" data-glyph="shuffle" class="btn-primary">随机播放</button>
-      <button id="share" data-glyph="qr" popovertarget="secondary"><i class="dot"></i>共享 / 状态</button>
+      <button id="share" data-glyph="qr" title="共享 / 状态" popovertarget="secondary"><i class="dot"></i>共享 / 状态</button>
       <button id="theme" aria-label="切换暗色模式"></button>
       <button id="settings" data-glyph="settings">设置</button>
       <button id="extra" popovertarget="secondary"><i class="dot"></i>更多</button>
     </nav>
+    <div id="window-controls" hidden>
+      <button aria-label="最小化" data-glyph="minus"></button>
+      <button aria-label="最大化" data-glyph="maximize"></button>
+      <button aria-label="关闭窗口" data-glyph="close"></button>
+    </div>
   </header>
   <section id="secondary" popover aria-label="共享与任务">
     <h2>局域网共享</h2>
@@ -41,6 +46,7 @@
     <h2>后台任务</h2>
     <div id="jobs"></div>
     <div class="moves"></div>
+    <button id="upload" data-glyph="upload">上传影片</button>
     <button id="scan" data-glyph="refresh">重新扫描</button>
     <div id="mobile-tools"></div>
   </section>
@@ -98,6 +104,7 @@
       <button class="close-nav" data-glyph="close">关闭文件夹</button>
       <div class="sidebar-scroll">
         <h2>快捷视图</h2>
+        <button id="people" hidden>人物</button>
         <nav id="quick" aria-label="快捷视图"></nav>
         <div class="section-label"><h2 data-glyph="folder">文件夹</h2><button id="mkdir" data-glyph="plus" aria-label="新建文件夹" title="新建文件夹"></button></div>
         <template id="disclosure-icon">
@@ -118,7 +125,7 @@
       <footer>
         <button id="duplicates" data-glyph="copies" aria-haspopup="dialog">重复影片</button>
         <button id="trash" data-glyph="trash" aria-label="回收站">回收站 <span id="trash-count">0</span></button>
-        <div id="stats"></div>
+        <div id="stats" role="button" tabindex="0" aria-label="统计洞察" aria-haspopup="dialog"></div>
       </footer>
       <div id="sidebar-resize" role="separator" tabindex="0" aria-orientation="vertical" aria-label="调整侧栏宽度"
         aria-controls="sidebar" aria-valuemin="210" aria-valuemax="380" title="拖动调整侧栏宽度，双击恢复默认"></div>
@@ -161,7 +168,10 @@
   </nav>
 </div>
 <section id="center" hidden>
-  <div class="center-bar"><button id="back" data-glyph="left">返回影片库</button><h1>设置中心</h1></div>
+  <div class="center-bar">
+    <button type="button" id="back" data-glyph="left" aria-controls="library">返回影片库</button>
+    <h1>设置中心</h1>
+  </div>
   <div id="health" role="status"><strong class="status-pill"><i class="dot"></i><span></span></strong><span class="metrics"></span></div>
   <div class="settings-layout">
     <nav id="scenes" aria-label="设置分区"></nav>

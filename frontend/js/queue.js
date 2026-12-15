@@ -9,7 +9,7 @@ import { cardPreview } from './sprites.js';
 let generation = 0;
 let auto = true;
 
-function session(snapshotIds, params = null, playlist = false) {
+function session(snapshotIds, params = null, playlist = false, timestamp) {
   const ids = startQueue(snapshotIds);
   const random = params !== null;
   const failed = new Set();
@@ -117,7 +117,8 @@ function session(snapshotIds, params = null, playlist = false) {
         if (ticket !== generation) return;
         if (direct || v?.is_available) {
           index = pos;
-          openPlayer(v, navigation);
+          openPlayer(v, navigation, timestamp);
+          timestamp = undefined;
           return;
         }
         notify('目标已离线或移除，已跳过');
@@ -129,6 +130,10 @@ function session(snapshotIds, params = null, playlist = false) {
   }
 
   return (id, start = 0) => openAt(id ? ids.indexOf(id) : start, 1, id);
+}
+
+export function playAppearance(id, timestamp) {
+  if (closeInspector()) return session([id], null, false, timestamp)(id);
 }
 
 export function playPlaylist(ids, start = 0) {
@@ -154,7 +159,9 @@ function openCard(id) {
 document.addEventListener('preview-video', safe(e => session([e.detail])(e.detail)));
 document.addEventListener('open', safe(e => openCard(e.detail)));
 export function randomPlay(params) {
-  if (closeInspector()) return session([], params.toString())();
+  const query = new URLSearchParams(params);
+  if (localStorage.getItem('includeExtended') === 'true') query.set('include_extended', 'true');
+  if (closeInspector()) return session([], query.toString())();
 }
 $('#random').onclick = $('#mobile-random').onclick = safe(() => {
   if (state.smart && !state.editingSmart) return playSmart(state.smart, true);
@@ -164,6 +171,7 @@ $('#random').onclick = $('#mobile-random').onclick = safe(() => {
 
 document.addEventListener('card', ({ detail: { frame, v } }) => {
   const cover = btn('', () => {
+    if (!$('#selection').hidden) return;
     if (cover.classList.contains('masked')) {
       cover.classList.remove('masked');
       cover.setAttribute('aria-label', '播放 ' + v.filename);
@@ -188,6 +196,14 @@ document.addEventListener('card', ({ detail: { frame, v } }) => {
     cover.textContent = v.thumb_status === 'failed' ? '暂无封面' : '正在生成封面';
   }
   cover.append(el('small', v.duration_sec > 0 ? time(v.duration_sec) : '--:--', 'badge'));
+  if (v.is_available && v.width && v.height) {
+    const short = Math.min(v.width, v.height);
+    const long = Math.max(v.width, v.height);
+    const resolution = short >= 2160 || long >= 3840 ? '4K'
+      : short >= 1080 || long >= 1920 ? '1080p'
+      : short >= 720 || long >= 1280 ? '720p' : 'SD';
+    cover.append(el('small', resolution, 'badge resolution'));
+  }
   if (v.rating) {
     const rating = el('small', v.rating + ' 星', 'badge rating');
     rating.prepend(icon('star'));
@@ -196,6 +212,7 @@ document.addEventListener('card', ({ detail: { frame, v } }) => {
   if (!v.is_available) cover.append(el('small', '离线', 'badge unavailable'));
   if (v.last_position_sec > 3 && v.duration_sec) {
     const p = el('progress');
+    p.setAttribute('aria-label', '已播放');
     p.max = v.duration_sec;
     p.value = v.last_position_sec;
     cover.append(p);

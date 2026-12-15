@@ -1,4 +1,5 @@
-import { createPlayerEngine, describeSource } from './player-engine.js';
+import { isDesktop, mountPlayerWindowControls } from './desktop.js';
+import { nativeMpv, createPlayerEngine, describeSource } from './player-engine.js';
 import { playerControls } from './player-controls.js';
 import { pref } from './playback-settings.js';
 import { specs } from './details.js';
@@ -16,11 +17,11 @@ function finishPlayback() {
   change();
 }
 
-export function openPlayer(v, navigation) {
+export function openPlayer(v, navigation, timestamp) {
   const id = v.id;
   const resumeEnabled = autoResume();
   const editor = {};
-  const d = dialog(v.filename, event => controls.exit(event));
+  const d = dialog(v.filename, event => controls.exit(event), { modal: false });
   playbackActive = true;
   const screen = el('section', '', 'screen');
   const movie = el('video');
@@ -32,6 +33,7 @@ export function openPlayer(v, navigation) {
   const wide = btn('', () => setWide(!navigation.wide, true), 'wide-toggle');
   wide.setAttribute('aria-controls', panel.id);
   d.querySelector('.close').before(wide);
+  mountPlayerWindowControls(d);
   let motion;
   setWide(navigation.wide);
   function setWide(collapse, animate = false) {
@@ -169,14 +171,23 @@ export function openPlayer(v, navigation) {
   async function leave(dir) {
     if (!confirmDraft()) return;
     if (!dir) return release();
-    release(true);
-    // Queue navigation awaits lastSave before fetching even the next detail.
+    // Cover even a suspended modal while close restores focus and the queue
+    // waits for progress, engine teardown and the next detail request.
+    const curtain = el('div', '', 'player-transition');
+    curtain.popover = 'manual';
+    document.body.append(curtain);
+    curtain.showPopover();
     try {
+      const removed = new Promise(resolve => d.addEventListener('close', resolve, { once: true }));
+      release(true);
+      await removed;
       await navigation.step(dir);
     } catch (error) {
       // A queue with no remaining playable entries also exits playback.
       if (!document.querySelector('dialog.player[open]')) finishPlayback();
       throw error;
+    } finally {
+      curtain.remove();
     }
   }
 
@@ -195,6 +206,8 @@ export function openPlayer(v, navigation) {
     lastSave = Promise.all([lastSave, engine.destroy().catch(e => notify('未能关闭播放引擎：' + e.message))]);
     if (!continuing) lastSave = lastSave.finally(finishPlayback);
     d.close();
+    // A closed dialog has no accessible name but still exposes the old heading until 'close'.
+    if (continuing) d.remove();
     return lastSave.then(() => true);
   }
 
@@ -241,7 +254,8 @@ export function openPlayer(v, navigation) {
   }));
   engine.on('loadedmetadata', () => {
     if (closed) return;
-    if (resumeEnabled && v.last_position_sec > 3 && v.last_position_sec < state().duration) {
+    if (timestamp != null) engine.seek(timestamp);
+    else if (resumeEnabled && v.last_position_sec > 3 && v.last_position_sec < state().duration) {
       engine.seek(v.last_position_sec);
       hint.textContent = '已从 ' + time(v.last_position_sec) + ' 继续播放';
     }
@@ -259,6 +273,7 @@ export function openPlayer(v, navigation) {
     hint.textContent = '当前浏览器无法播放，请检查磁盘与编码支持。视频 ' +
       (v.video_codec || '未知') + '，音频 ' + (v.audio_codec || '未知') +
       '。文件 ' + v.root_path + '/' + v.rel_path;
+    if (playNative) hint.prepend(btn('用原生 mpv 播放', playNative));
     if (navigation.failed() && pref('endAction') === 'next' && !d.nextElementSibling?.matches('dialog[open]')) {
       notify('此影片无法播放，已跳过');
       safe(leave)(1);
@@ -305,12 +320,40 @@ export function openPlayer(v, navigation) {
   reset.prepend(icon('refresh'));
   covers.append(setFrame, reset);
   screen.append(toolbar, result);
-  const controls = playerControls({ d, stage, toolbar, engine, video: v, play, queue, covers,
+  const initialTime = timestamp ?? (resumeEnabled && v.last_position_sec > 3 ? v.last_position_sec : 0);
+  const playNative = isDesktop && v.is_available && (async () => {
+    await engine.pause();
+    const { currentTime, playbackRate, error } = state();
+    try {
+      await nativeMpv.launch(v, currentTime || (error ? initialTime : 0), playbackRate);
+    } catch (e) {
+      notify(e.message || String(e));
+    }
+  });
+  const controls = playerControls({ d, stage, toolbar, engine, video: v, play, playNative, queue, covers,
     wakeHud, navigation, leave });
 
-  if (v.is_available) engine.load(describeSource(v)).catch(failed);
+  async function start() {
+    if (playNative && nativeMpv.preferred) {
+      try {
+        await nativeMpv.launch(v, initialTime, state().playbackRate);
+        if (!closed && !editor.dirty()) return release();
+      } catch (e) {
+        notify(e.message || String(e));
+      }
+    }
+    if (!closed) engine.load(describeSource(v)).catch(failed);
+  }
+  if (v.is_available) start();
   else hint.textContent = '根目录离线，接回原盘后重新扫描';
 
   const updateStats = specs(panel, v);
   emit('details', { d: panel, v, editor, confirmDraft, release });
+  const score = panel.querySelector('.score');
+  score.prepend(el('h3', '收藏与评分'));
+  score.append(panel.querySelector('.add-playlist'));
+  panel.querySelector('.annotations').prepend(el('h3', '标签与备注'));
+  const files = panel.querySelector('.file-actions');
+  files.prepend(el('h3', '文件操作'));
+  if (playNative) files.querySelector('.btn-danger').before(btn('原生 mpv', playNative, '', 'play'));
 }

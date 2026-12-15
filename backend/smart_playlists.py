@@ -47,7 +47,7 @@ def validate_filters(raw):
         low, high = result.get("min_" + unit), result.get("max_" + unit)
         if low is not None and high is not None and low > high:
             raise HTTPException(400, "筛选下限不能高于上限")
-    tags = result.get("tags", []) + result.get("exclude_tags", [])
+    tags = result.get("tags", []) + result.get("any_tags", []) + result.get("exclude_tags", [])
     if any(not tag.strip() for tag in tags) or len(tags) + len(result.get("q", "").split()) > 500:
         raise HTTPException(400, "标签为空或筛选条件过多")
     return result

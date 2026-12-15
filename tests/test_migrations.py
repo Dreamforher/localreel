@@ -50,7 +50,7 @@ def test_legacy_rollback_preserves_every_table_and_new_triggers(tmp_path, monkey
         assert not db.execute("SELECT 1 FROM sqlite_master WHERE name='change_state'").fetchone()
     initialize()
     with database() as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 6
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 10
         for table, old in before.items():
             assert tuple(db.execute("SELECT * FROM " + table).fetchone())[: len(old)] == old
         assert not db.execute("PRAGMA foreign_key_check").fetchall()
@@ -101,11 +101,11 @@ def test_fresh_upgrade_and_future_version(tmp_path, monkeypatch):
     initialize()
     initialize()
     with database() as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 6
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 10
         assert {"byrating", "byduration", "bycount", "livepaths"} <= {
             r[1] for r in db.execute("PRAGMA index_list(videos)")
         }
-        db.execute("PRAGMA user_version=7")
+        db.execute("PRAGMA user_version=11")
     with pytest.raises(RuntimeError):
         initialize()
 
@@ -135,7 +135,7 @@ def test_v1_upgrade_atomic_and_root_updates(tmp_path, monkeypatch):
     initialize()
     initialize()
     with database() as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 6
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 10
         assert tuple(db.execute("SELECT * FROM roots").fetchone()) == before
         assert not db.execute("PRAGMA foreign_key_check").fetchall()
 
@@ -183,12 +183,14 @@ def test_v2_upgrade_rollback_and_retry(tmp_path, monkeypatch):
         assert "playlist_revision" not in {r[1] for r in db.execute("PRAGMA table_info(change_state)")}
     initialize()
     with database() as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 6
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 10
         for table, rows in before.items():
             actual = [tuple(r) for r in db.execute("SELECT * FROM " + table)]
             if table == "videos":
                 assert actual[0][-1] == storage.natural_key("x.mp4")
                 actual = [r[:-1] for r in actual]
+            if table == "tags":
+                rows = [(*row, None) for row in rows]
             assert actual == ([(*rows[0], 0)] if table == "change_state" else rows)
         assert not db.execute("PRAGMA foreign_key_check").fetchall()
         db.execute("DROP TRIGGER playlist_UPDATE")
@@ -229,7 +231,7 @@ def test_v3_upgrade_preserves_playlists_sprites_and_rolls_back(tmp_path, monkeyp
     initialize()
     initialize()
     with database() as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 6
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 10
         for table, rows in before.items():
             current = db.execute("SELECT * FROM " + table).fetchall()
             if table == "videos":
@@ -270,7 +272,7 @@ def test_v4_upgrade_keeps_pending_cleanup_and_is_atomic(tmp_path, monkeypatch):
     initialize()
     initialize()
     with database() as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 6
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 10
         assert tuple(db.execute("SELECT state,error FROM duplicate_cleanup_log").fetchone()) == ("pending", None)
 
         assert tuple(db.execute("SELECT notes,rating,natural_sort_key FROM videos").fetchone()) == (
@@ -288,7 +290,7 @@ def test_existing_recovery_v5_upgrades_to_v6(tmp_path, monkeypatch):
     initialize()
     initialize()
     with database() as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 6
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 10
         assert "natural_sort_key" in {r[1] for r in db.execute("PRAGMA table_info(videos)")}
         assert db.execute("SELECT COUNT(*) FROM video_visual_sigs").fetchone()[0] == 0
 
@@ -326,7 +328,7 @@ def test_v5_to_v6_preserves_library_and_rolls_back(tmp_path, monkeypatch):
     initialize()
     initialize()
     with database() as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 6
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 10
         for table, rows in before.items():
             assert db.execute("SELECT * FROM " + table).fetchall() == rows
         for table in ("smart_playlists", "duplicate_undo_records"):

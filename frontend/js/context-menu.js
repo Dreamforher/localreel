@@ -6,6 +6,7 @@ menu.popover = 'manual';
 menu.setAttribute('role', 'menu');
 document.body.append(menu);
 let opener;
+let openedX, openedY;
 
 function close() {
   if (!opener) return;
@@ -16,12 +17,16 @@ function close() {
   opener = null;
 }
 
-export function menuItem(glyph, label, action, { disabled = false, danger = false } = {}) {
-  const item = btn(label, () => {
+export function menuItem(glyph, label, action, { disabled = false, danger = false, quick = false } = {}) {
+  const item = btn(quick ? '' : label, () => {
     close();
     return action();
   }, danger ? 'btn-danger' : '', glyph);
   item.setAttribute('role', 'menuitem');
+  if (quick) {
+    item.setAttribute('aria-label', label);
+    item.title = label;
+  }
   item.tabIndex = -1;
   item.disabled = disabled;
   return item;
@@ -36,6 +41,8 @@ export function showMenu(event, trigger, label, groups, heading = '') {
   close();
   $('[popover=""]:popover-open')?.hidePopover();
   opener = trigger;
+  openedX = scrollX;
+  openedY = scrollY;
   menu.setAttribute('aria-label', label);
   if (heading) menu.append(el('strong', heading));
   for (const group of groups) {
@@ -49,13 +56,22 @@ export function showMenu(event, trigger, label, groups, heading = '') {
   menu.style.left = fit(byKey ? anchor.left : event.clientX, menu.offsetWidth, innerWidth) + 'px';
   menu.style.top = fit(byKey ? anchor.bottom : event.clientY, menu.offsetHeight, innerHeight) + 'px';
   menu.scrollTop = 0;
-  menu.querySelector('button:enabled').focus({ preventScroll: true });
+  const primary = menu.querySelector('.menu-quick button:first-child:enabled');
+  (primary || menu.querySelector('button:enabled:not(.menu-quick button)')).focus({ preventScroll: true });
 }
 
 menu.onkeydown = e => {
-  const items = [...menu.querySelectorAll('button:enabled')];
-  const i = items.indexOf(document.activeElement);
+  // The shortcut strip occupies one vertical stop. Navigate within it horizontally.
+  const row = menu.querySelector('.menu-quick');
+  const horizontal = row?.contains(e.target) && ['ArrowLeft', 'ArrowRight'].includes(e.key);
+  const items = horizontal ? [...row.querySelectorAll('button:enabled')]
+    : [...menu.querySelectorAll('button:enabled:not(.menu-quick button)')];
+  const first = row?.querySelector('button:enabled');
+  if (!horizontal && first) items.unshift(first);
+  const i = items.indexOf(!horizontal && row?.contains(e.target) ? first : document.activeElement);
   const next = {
+    ArrowLeft: horizontal ? (i + items.length - 1) % items.length : undefined,
+    ArrowRight: horizontal ? (i + 1) % items.length : undefined,
     ArrowUp: (i + items.length - 1) % items.length,
     ArrowDown: (i + 1) % items.length,
     Home: 0,
@@ -73,6 +89,8 @@ menu.onkeydown = e => {
 };
 
 function dismissOutside(e) {
+  // Scrolling the target into view can queue a document event before the right-click.
+  if (e.type === 'scroll' && e.target === document && scrollX === openedX && scrollY === openedY) return;
   if (opener && !e.composedPath().includes(menu)) close();
 }
 document.addEventListener('contextmenu', dismissOutside, true);

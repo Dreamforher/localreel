@@ -1,12 +1,30 @@
 import { syncSelect } from './select-menu.js';
 import { icon } from './icons.js';
-import { $, btn, settingRow } from './ui.js';
+import { $, btn, change, el, settingRow } from './ui.js';
 
 const html = document.documentElement;
 const prefs = $('#preferences');
 const controls = [prefs];
 const theme = $('#theme');
 theme.onclick = toggleTheme;
+const system = matchMedia('(prefers-color-scheme: dark)');
+system.addEventListener('change', () => {
+  if (localStorage.getItem('theme') === 'auto') sync();
+});
+
+function preference(key, title, choices, fallback) {
+  const select = el('select');
+  select.id = key + 'Choice';
+  select.setAttribute('aria-label', title);
+  for (const [value, label] of choices) select.add(new Option(label, value));
+  select.value = localStorage.getItem(key) || fallback;
+  select.onchange = () => {
+    localStorage.setItem(key, select.value);
+    sync();
+    if (key === 'pageSize') change();
+  };
+  return select;
+}
 
 export const autoResume = () => localStorage.getItem('autoResume') !== 'false';
 
@@ -31,8 +49,18 @@ export function preferences(container) {
     density.setAttribute('aria-label', '网格密度');
     control(clone, 'view').setAttribute('aria-label', '影片布局');
     const conceal = control(clone, 'conceal').parentElement;
+    const extended = el('input', '', 'switch');
+    extended.type = 'checkbox';
+    extended.setAttribute('aria-label', '随机播放包含扩展格式');
+    extended.checked = localStorage.getItem('includeExtended') === 'true';
+    extended.onchange = () => localStorage.setItem('includeExtended', extended.checked);
     clone.replaceChildren(
       settingRow('外观主题', '切换片库与资料面板的明暗。', toggle),
+      settingRow('主题模式', '跟随系统时会自动切换明暗。',
+        preference('theme', '主题模式', [['auto', '跟随系统'], ['light', '浅色'], ['dark', '深色']], 'light')),
+      settingRow('每页加载数', '片库每次加载的影片数。',
+        preference('pageSize', '每页加载数', [24, 48, 96].map(n => [n, n + ' 部']), '48')),
+      settingRow('随机播放包含扩展格式', '允许随机播放 MKV / M4V，播放能力取决于设备。', extended),
       settingRow('影片布局', '以封面网格或列表浏览。', control(clone, 'view')),
       settingRow('网格密度', '调整每行显示的影片数量。', density),
       settingRow('封面显示', clone.querySelector('small'), conceal),
@@ -50,7 +78,13 @@ function control(group, name) {
 }
 
 export function sync() {
-  const dark = localStorage.getItem('theme') === 'dark';
+  const mode = localStorage.getItem('theme') || 'light';
+  const dark = mode === 'dark' || (mode === 'auto' && system.matches);
+  const choice = $('#themeChoice');
+  if (choice) {
+    choice.value = mode;
+    syncSelect(choice);
+  }
   const density = localStorage.getItem('density') || 'normal';
   const concealed = localStorage.getItem('conceal') === 'true';
   const list = localStorage.getItem('view') === 'list';

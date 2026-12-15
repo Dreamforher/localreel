@@ -34,7 +34,7 @@ def test_ten_thousand_deep_pages_filters_and_polls(client, tmp_path, record_test
             size_bytes,mtime,thumb_status,duration_sec,rating,width,height,is_favorite)
             VALUES(?1,?2,'',?2,'.mp4',?2,?3,?3,'ready',120,?4,1920,1080,?5)""",
             ((rid, f"片段{i}.mp4", i, i % 5 + 1, i % 2) for i in range(10000, 0, -1)))
-        db.execute("INSERT INTO tags VALUES(1,'片段','片段')")
+        db.execute("INSERT INTO tags(id,name,key) VALUES(1,'片段','片段')")
         db.execute("INSERT INTO video_tags SELECT id,1 FROM videos WHERE size_bytes%3=0")
         for name, key in (("natsort", "natural_sort_key"), ("natsort_desc", "natural_sort_key DESC"),
                           ("size", "size_bytes"), ("mtime", "mtime"),

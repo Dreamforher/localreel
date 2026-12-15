@@ -2,7 +2,7 @@ import { icon } from './icons.js';
 import { pref, rates } from './playback-settings.js';
 import { setupSubtitles } from './player-subtitles.js';
 import { timeline } from './player-timeline.js';
-import { btn, el, safe, time } from './ui.js';
+import { btn, downloadMovie, el, safe, time } from './ui.js';
 
 function symbol(name, glyph, action) {
   const button = btn('', action, 'symbol', glyph);
@@ -81,7 +81,7 @@ function picture(engine, menu, osd) {
   return rotate;
 }
 
-export function playerControls({ d, stage, toolbar, engine, video, play, queue, covers, wakeHud, navigation, leave }) {
+export function playerControls({ d, stage, toolbar, engine, video, play, playNative, queue, covers, wakeHud, navigation, leave }) {
   const controller = new AbortController();
   const { signal } = controller;
   const state = engine.getState;
@@ -95,7 +95,7 @@ export function playerControls({ d, stage, toolbar, engine, video, play, queue, 
     timeout = setTimeout(() => { notice.textContent = ''; }, 1200);
   }
 
-  const progress = timeline(engine, video.id, osd);
+  const progress = timeline(engine, video.id, osd, play);
   const left = el('div', '', 'transport');
   const right = el('div', '', 'playback-actions');
   toolbar.append(progress.rail, left, progress.clock, right);
@@ -226,6 +226,8 @@ export function playerControls({ d, stage, toolbar, engine, video, play, queue, 
   const help = menu('快捷键速查', 'info');
   const extras = el('div', '', 'player-row');
   tools.box.append(extras);
+  if (playNative) tools.box.append(btn('用原生 mpv 播放', () => { dismiss(); return playNative(); }, '', 'play'));
+  tools.box.append(btn('下载影片', () => downloadMovie(video.id), '', 'download'));
   tools.box.append(progress.tools, btn('当前帧截图 PNG', async () => {
     const image = await engine.capture();
     const link = el('a');
@@ -291,7 +293,7 @@ export function playerControls({ d, stage, toolbar, engine, video, play, queue, 
     }
   }
   function exit(event) {
-    if (event.type === 'cancel' && performance.now() - lastNativeExit < 250) return;
+    if (event.type === 'cancel' && event.detail?.type !== 'keydown' && performance.now() - lastNativeExit < 250) return;
     if (panel) return dismiss();
     if (d.matches('.web-full, .true-full') || document.fullscreenElement) return exitFull();
     return leave();
@@ -349,12 +351,6 @@ export function playerControls({ d, stage, toolbar, engine, video, play, queue, 
   d.addEventListener('keydown', safe(event => {
     if (event.defaultPrevented || event.altKey || event.metaKey || event.ctrlKey || event.isComposing) return;
     const key = event.key.toLowerCase();
-    if (key === 'escape') {
-      event.preventDefault();
-      event.stopPropagation();
-      if (!event.repeat) return exit(event);
-      return;
-    }
     if (event.target.closest('input,textarea,select,[contenteditable],[role=combobox]')) return;
     if (key === ' ' && event.target.closest('button,.player-info,.player-menu')) return;
     if (key === 'arrowright') {

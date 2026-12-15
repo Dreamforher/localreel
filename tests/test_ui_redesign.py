@@ -112,10 +112,14 @@ def test_tree_disclosure_and_truncated_root_name(tmp_path, monkeypatch):
 def test_header_search_popover_and_individual_chips(tmp_path, monkeypatch):
     with browser_library(tmp_path, monkeypatch) as (page, _):
         search = page.get_by_label("搜索影片")
-        for key in ("/", "Control+k", "Meta+k"):
-            page.locator("#nav").focus()
+        for key in ("Control+k", "Meta+k"):
             page.keyboard.press(key)
-            expect(search).to_be_focused()
+            expect(page.locator(".palette input")).to_be_focused()
+            page.keyboard.press("Escape")
+            expect(page.locator(".palette")).to_have_count(0)
+        page.locator("#nav").focus()
+        page.keyboard.press("/")
+        expect(search).to_be_focused()
         search.fill("A-1")
         expect(page.locator(".filename")).to_have_text(["A-1.mp4"])
         chips = page.locator("#chips")
@@ -250,7 +254,8 @@ def test_settings_health_scopes_preferences_security_and_trash(tmp_path, monkeyp
         expect(page.locator("#library")).to_be_hidden()
         expect(page.locator("#health")).to_contain_text("在线 1 / 离线 0")
         expect(page.locator("#health")).to_contain_text("跨盘移动 0 · 媒体待处理 0 · 失败 0")
-        expect(page.locator("#scenes .scope")).to_have_text(["主机", "本机", "本机", "主机", "主机"])
+        expect(page.locator("#scenes .scope")).to_have_text(["主机", "本机", "本机", "主机", "主机", "主机"])
+        expect(page.locator("#back")).to_have_css("border-top-width", "1px")
         expect(page.locator("#roots .row")).to_contain_text("新增 2")
         expect(page.locator("#roots .row")).to_contain_text("跳过 0")
         page.locator('[aria-controls="appearance"]').click()

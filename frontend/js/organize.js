@@ -1,6 +1,6 @@
 import { syncSelect } from './select-menu.js';
 import { icon } from './icons.js';
-import { $, api, btn, bytes, el, emit, safe, state, notify } from './ui.js';
+import { $, api, btn, bytes, el, emit, safe, state, notify, time } from './ui.js';
 
 const search = $('input[type=search]');
 const sort = $('#sort');
@@ -183,6 +183,11 @@ sort.onchange = refineSort.onchange = ({ target }) => {
 };
 sort.after(reseed);
 
+export function filterTag(name) {
+  clearFilters();
+  toggle(name);
+}
+
 function toggle(name, set = state.selected) {
   if (!set.delete(name)) {
     (set === excluded ? state.selected : excluded).delete(name);
@@ -245,8 +250,8 @@ function renderMatches() {
   const rows = document.createDocumentFragment();
   const focused = results.contains(document.activeElement) ? document.activeElement.ariaLabel : null;
   let refocus;
-  for (const { name, count } of state.tags) {
-    if (!tagKey(name).includes(query)) continue;
+  for (const { name, count, aliases = [] } of state.tags) {
+    if (!tagKey(name).includes(query) && !aliases.some(a => tagKey(a.alias).includes(query))) continue;
     const row = el('div', '', 'tag-result');
     const title = el('span', '# ' + name, 'tag-name');
     title.title = name;
@@ -289,6 +294,7 @@ export function currentQuery() {
     include_subfolders: !$('#layer').checked,
     folder: scope?.folder ?? state.folder,
   });
+  for (const tag of scope?.any_tags || []) p.append('any_tags', tag);
   const root = scope?.root_id ?? state.root;
   if (root !== null) p.set('root_id', root);
   emit('query', p);
@@ -301,7 +307,7 @@ export function smartDefinition() {
   const filters = {};
   for (const [key, value] of p) {
     if (['sort', 'order', 'seed'].includes(key) || value === '') continue;
-    if (['tags', 'exclude_tags'].includes(key)) filters[key] = p.getAll(key);
+    if (['tags', 'any_tags', 'exclude_tags'].includes(key)) filters[key] = p.getAll(key);
     else if (['favorite_only', 'online_only', 'include_subfolders', 'match_folder', 'duration_unknown'].includes(key)) {
       filters[key] = value === 'true';
     } else if (['root_id', 'min_size', 'max_size', 'min_duration', 'max_duration', 'rating', 'min_rating'].includes(key)) {
@@ -335,6 +341,7 @@ export async function overview() {
   const [s, t, trash] = await Promise.all([api('stats'), api('tags?sort=count'), api('trash/summary')]);
   if (ticket !== overviewRequest) return;
   state.tags = t;
+  emit('tags-loaded');
   drawTags();
   drawChips();
   $('#trash-count').textContent = trash.reduce((sum, r) => sum + r.count, 0);
@@ -397,7 +404,9 @@ document.addEventListener('card', ({ detail: { card, frame, v } }) => {
   const meta = el('div', '', 'meta');
   const line = el('small');
   const folder = v.folder_rel_path.split('/').pop() || v.root_name;
-  line.append(el('span', bytes(v.size_bytes)), el('span', folder, 'card-root'));
+  line.append(el('span', bytes(v.size_bytes)));
+  if (v.last_position_sec > 3) line.append(el('span', time(v.last_position_sec), 'card-position'));
+  line.append(el('span', folder, 'card-root'));
   line.title = Array.from(line.children, part => part.textContent).join(' · ');
   meta.append(line);
   const title = btn('', e => {
@@ -409,28 +418,31 @@ document.addEventListener('card', ({ detail: { card, frame, v } }) => {
   card.append(info);
   if (v.tags.length) {
     const group = el('div', '', 'card-tags');
+    const strip = el('div', '', 'tag-strip');
+    group.append(strip);
     for (const name of v.tags) {
       const tag = btn('', () => toggle(name));
       tag.append(el('span', name));
       tag.title = name;
-      group.append(tag);
+      strip.append(tag);
     }
+    meta.append(group);
     if (v.tags.length > 3) {
       const more = btn('', inspect, 'overflow-tags');
       more.append(el('span', '+' + (v.tags.length - 3)));
       more.title = v.tags.slice(3).join('、');
       group.append(more);
     }
-    meta.append(group);
   }
   let pending;
   card.addEventListener('contextmenu', () => clearTimeout(pending));
   card.onclick = e => {
     if (!card.contains(e.target) || e.target.closest('button:not(.filename),label') || !e.detail) return;
     clearTimeout(pending);
-    if (e.detail === 1) pending = setTimeout(inspect, 260);
+    if (e.detail === 1) pending = setTimeout(() => { if ($('#selection').hidden) inspect(); }, 260);
   };
   card.ondblclick = e => {
+    if (!$('#selection').hidden) return;
     if (e.target.closest('button:not(.filename),label')) return;
     clearTimeout(pending);
     emit('open', v.id);
@@ -610,7 +622,13 @@ document.addEventListener('details', ({ detail: { d, v, editor } }) => {
   });
   ready.catch(e => notify(e.message));
 
+  const status = el('small', '', 'draft-status');
+  status.setAttribute('role', 'status');
+  function showDraft() {
+    status.textContent = editor.dirty() ? '有未保存的修改' : '';
+  }
   function draw() {
+    if (editor.dirty) showDraft();
     chips.replaceChildren(
       ...Array.from(selected, t =>
         btn(t + ' ×', () => {
@@ -656,7 +674,9 @@ document.addEventListener('details', ({ detail: { d, v, editor } }) => {
   notes.setAttribute('aria-label', '备注');
   editor.dirty = () => notes.value !== v.notes || !!entry.value.trim() ||
     selected.size !== original.size || [...selected].some(t => !original.has(t));
-  const ratingLabel = el('label', '个人评分');
+  notes.addEventListener('input', showDraft);
+  entry.addEventListener('input', showDraft);
+  const ratingLabel = el('label', d.classList.contains('player-info') ? '★ 评分' : '个人评分');
   ratingLabel.append(rating);
   const addTag = el('div', undefined, 'tag-entry');
   const addButton = btn('添加', () => add());
@@ -668,7 +688,7 @@ document.addEventListener('details', ({ detail: { d, v, editor } }) => {
   const annotations = el('div', '', 'detail-card annotations');
   d.append(score, annotations);
   score.append(
-    favorite(v, d.classList.contains('player-info')),
+    favorite(v),
     ratingLabel,
     btn('清除评分', () => {
       if (!rating.disabled) {
@@ -685,7 +705,11 @@ document.addEventListener('details', ({ detail: { d, v, editor } }) => {
     add();
     const draft = { tags: new Set(selected), notes: notes.value };
     queued.push(draft);
-    const request = saving.then(() => save(draft));
+    status.textContent = '正在保存…';
+    const request = saving.then(() => save(draft)).catch(error => {
+      status.textContent = '保存失败';
+      throw error;
+    });
     saving = request.catch(() => {});
     return request;
   }
@@ -730,7 +754,8 @@ document.addEventListener('details', ({ detail: { d, v, editor } }) => {
       draw();
       emit('video-changed', { result: saved, changes });
     }
-    notify(editor.dirty() ? '已保存，仍有未保存的修改' : '已保存');
+    status.textContent = editor.dirty() ? '已保存，仍有未保存的修改' : '已保存';
+    notify(status.textContent);
   }
 
   annotations.append(
@@ -741,4 +766,5 @@ document.addEventListener('details', ({ detail: { d, v, editor } }) => {
     notesLabel,
     btn('保存标签和备注', enqueue, 'btn-primary')
   );
+  if (d.classList.contains('player-info')) annotations.append(status);
 });

@@ -11,6 +11,13 @@ export function el(tag, text, cls) {
   return n;
 }
 
+export function downloadMovie(id) {
+  const link = el('a');
+  link.href = '/api/videos/' + id + '/download';
+  link.download = '';
+  link.click();
+}
+
 export function notify(text) {
   const t = $('#toast');
   if (t.matches(':popover-open')) t.hidePopover();
@@ -96,7 +103,7 @@ async function httpTransport(path, method, data, options) {
   return r.json();
 }
 
-export function dialog(title, onClose) {
+export function dialog(title, onClose, { modal = true } = {}) {
   const d = el('dialog');
   const head = el('div', undefined, 'bar');
   head.append(el('h2', title), btn('关闭', onClose || (() => d.close()), 'close', 'close'));
@@ -108,7 +115,35 @@ export function dialog(title, onClose) {
   d.append(head);
   document.body.append(d);
   d.setAttribute('aria-label', title);
-  d.showModal();
+  if (modal) {
+    d.showModal();
+  } else {
+    // Fullscreen promotes html above modal dialogs. Keep the player in normal DOM.
+    const previous = document.activeElement;
+    const parent = previous.closest('dialog:modal');
+    if (parent) {
+      // Suspend duplicate review without running its teardown.
+      parent.addEventListener('close', e => e.stopImmediatePropagation(), { capture: true, once: true });
+      parent.close();
+    }
+    const background = document.querySelectorAll('body > :not(dialog, #toast, [inert])');
+    for (const node of background) node.inert = true;
+    d.setAttribute('aria-modal', 'true');
+    d.show();
+    head.querySelector('button').focus({ preventScroll: true });
+    function escape(e) {
+      if (!d.open || e.key !== 'Escape' || e.defaultPrevented || e.isComposing || $('dialog:modal')) return;
+      e.preventDefault();
+      if (!e.repeat && d.dispatchEvent(new CustomEvent('cancel', { cancelable: true, detail: e }))) d.close();
+    }
+    document.addEventListener('keydown', escape);
+    d.addEventListener('close', () => {
+      document.removeEventListener('keydown', escape);
+      for (const node of background) node.inert = false;
+      if (parent?.isConnected) parent.showModal();
+      previous.focus({ preventScroll: true });
+    }, { once: true });
+  }
   d.addEventListener('close', () => d.remove(), { once: true });
   return d;
 }

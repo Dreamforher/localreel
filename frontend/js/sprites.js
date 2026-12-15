@@ -21,7 +21,7 @@ function preview(id, host, card) {
         width, height, 0, 0, width, height);
       canvas.dataset.frame = last = index;
     }
-    if (card) host.style.setProperty('--sprite-progress', fraction * 100 + '%');
+    if (card) host.style.setProperty('--sprite-progress', fraction);
   }
 
   async function load(current) {

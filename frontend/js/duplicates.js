@@ -36,7 +36,7 @@ function conflict(label, selected, key, fallback, title) {
   return wrap;
 }
 
-function comparison(group, submit) {
+function comparison(group, submit, ignore) {
   let keep = group.recommended_keep_id;
   const cards = el('div', '', 'dup-cards');
   const choices = el('div', '', 'dup-choices');
@@ -57,7 +57,8 @@ function comparison(group, submit) {
     return copies.filter(v => controls.get(v.id).trash.checked).map(v => v.id);
   }
 
-  function update() {
+  function update(reset = false) {
+    const links = new Set();
     const primary = copies.find(v => v.id === keep);
     for (const v of copies) {
       const { card, trash, radio } = controls.get(v.id);
@@ -65,6 +66,10 @@ function comparison(group, submit) {
       card.classList.toggle('dup-keep', radio.checked);
       trash.disabled = radio.checked || !!(v.hardlink_group && v.hardlink_group === primary.hardlink_group);
       if (trash.disabled) trash.checked = false;
+      else if (reset && !visual) {
+        trash.checked = !links.has(v.hardlink_group);
+        if (v.hardlink_group) links.add(v.hardlink_group);
+      }
     }
     const ids = checkedIds();
     action.disabled = !ids.length;
@@ -82,13 +87,19 @@ function comparison(group, submit) {
 
   const pixels = v => v.width * v.height;
   const metrics = [
-    [pixels, v => pixels(v) ? v.width + '×' + v.height : '分辨率未知'],
-    [v => v.bitrate, v => v.bitrate ? '约 ' + (v.bitrate / 1e6).toFixed(2) + ' Mb/s' : '码率未知'],
-    [v => v.size, v => bytes(v.size)],
-  ].map(([read, format]) => {
-    const values = copies.map(read).filter(Boolean);
-    return { read, format, best: new Set(values).size > 1 ? Math.max(...values) : -1 };
+    ['分辨率', pixels, v => pixels(v) ? v.width + '×' + v.height : '未知'],
+    ['码率', v => v.bitrate, v => v.bitrate ? '约 ' + (v.bitrate / 1e6).toFixed(2) + ' Mb/s' : '未知'],
+    ['文件大小', v => v.size, v => bytes(v.size)],
+    ['收藏', v => Number(v.favorite), v => v.favorite ? '已收藏' : '未收藏'],
+    ['评分', v => Number(!!v.rating), v => v.rating ? v.rating + ' 星' : '未评分'],
+    ['标签', v => v.tags.length, v => v.tags.map(t => '# ' + t).join('  ') || '无标签'],
+    ['备注', v => Number(!!v.notes), v => v.notes || '无备注'],
+    ['播放', null, v => v.play_count + ' 次'],
+  ].map(([label, read, format]) => {
+    const values = read ? copies.map(read).filter(Number.isFinite) : [];
+    return { label, read, format, best: new Set(values).size > 1 ? Math.max(...values) : null };
   });
+  cards.style.setProperty('--comparison-rows', metrics.length);
 
   for (const v of copies) {
     const card = el('section', '', 'dup-card');
@@ -104,16 +115,19 @@ function comparison(group, submit) {
     }
     preview.append(el('span', '▶ 试播 · ' + (v.duration ? time(v.duration) : '时长未知'), 'dup-play'));
     const specs = el('div', '', 'dup-specs');
-    for (const { read, format, best } of metrics) {
-      const higher = read(v) === best;
-      specs.append(el('span', (higher ? '↑ ' : '') + format(v), higher ? 'dup-better' : ''));
+    for (const { label, read, format, best } of metrics) {
+      const higher = best !== null && read(v) === best;
+      const row = el('div', '', higher ? 'dup-better' : '');
+      row.append(el('small', label), el('span', (higher ? '↑ ' : '') + format(v),
+        label === '备注' ? 'dup-notes' : ''));
+      specs.append(row);
     }
     const [keepLabel, radio] = check('保留', 'radio');
     const [trashLabel, trash] = check('移入回收站');
     radio.name = 'duplicate-keep';
     radio.setAttribute('aria-label', '保留 ' + v.filename);
     trash.setAttribute('aria-label', '移入回收站 ' + v.filename);
-    radio.onchange = () => { keep = v.id; update(); };
+    radio.onchange = () => { keep = v.id; update(true); };
     trash.onchange = () => {
       if (v.hardlink_group && trash.checked) {
         for (const other of copies) {
@@ -127,20 +141,18 @@ function comparison(group, submit) {
     pick.append(keepLabel, trashLabel);
     const title = el('strong', v.filename);
     if (v.id === group.recommended_keep_id) {
-      title.append(el('span', visual ? '画质优先 · 推荐保留' : '推荐保留', 'dup-badge'));
+      title.append(el('span', '推荐保留', 'dup-badge'));
     }
-    card.append(preview, title, el('small', v.root_name + ' / ' + v.rel_path), specs,
-      el('div', [(v.favorite ? '已收藏' : '未收藏'), v.rating ? v.rating + ' 星' : '未评分',
-        '播放 ' + v.play_count + ' 次'].join(' · ')),
-      el('small', v.tags.length ? v.tags.map(t => '# ' + t).join('  ') : '无标签'),
-      el('div', v.notes || '无备注', 'dup-notes'));
+    card.append(preview, title, el('small', v.root_name + ' / ' + v.rel_path), specs);
     if (v.hardlink_group) card.append(el('small', '硬链接 · 共用存储，不重复计入空间'));
     card.append(pick);
     cards.append(card);
   }
   if (!$('#conceal').checked) linkedPreviews(cards.querySelectorAll('.dup-preview'), copies);
-  choices.append(conflicts, action);
-  update();
+  choices.append(conflicts, action,
+    btn('标记为非重复', () => ignore('not_duplicate')),
+    btn('保留不同版本（不再提示）', () => ignore('different_version')));
+  update(true);
   const view = el('div', '', 'dup-review');
   if (visual) view.append(el('strong', '画面相似仅供参考，请先试播并逐对确认。', 'dup-warning'));
   view.append(cards, choices);
@@ -148,6 +160,8 @@ function comparison(group, submit) {
 }
 
 export async function openDuplicates() {
+  // The toolbar is interactive before the initial tree request has settled.
+  const roots = state.tree.length ? state.tree : await api('folders/tree');
   if (!closeInspector()) return;
   if (!$('#scrim').hidden) $('.close-nav').click();
   let pending = false;
@@ -158,7 +172,7 @@ export async function openDuplicates() {
   mode.dataset.segments = '';
   const [label, cross] = check('仅跨根目录重复');
   const preferred = dropdown('偏好保留目录', [['', '按已有资料推荐'],
-    ...state.tree.map(r => [r.id, '优先保留 · ' + r.name])]);
+    ...roots.map(r => [r.id, '优先保留 · ' + r.name])]);
   preferred.value = localStorage.getItem('duplicateRoot') || '';
   if (preferred.selectedIndex < 0) preferred.selectedIndex = 0;
   const start = btn('开始检测', () => poll('scan'), 'btn-primary', 'search');
@@ -168,11 +182,11 @@ export async function openDuplicates() {
   const summary = el('div', '', 'dup-summary');
   summary.setAttribute('role', 'status');
   const body = el('div', '', 'dup-body');
-  const hint = el('small', '仅合并所选副本的标签、收藏、片单、评分与备注。文件移入各自根目录的 .trash，软删不立即释放磁盘空间，请确认无误后在主机手动清理。');
+  const hint = el('small', '仅合并所选副本的标签、收藏、片单、评分与备注。文件移入各自根目录的 .trash，软删不立即释放磁盘空间，永久清理后相关批次无法撤销。');
   tools.append(mode, label, start, stop);
   const info = el('div', '', 'dup-info');
   info.append(summary, preferred);
-  const review = el('div');
+  const review = el('div', '', 'dup-results');
   review.append(tools, meter, info, body, hint);
   const history = el('div', '', 'dup-history');
   history.hidden = true;
@@ -181,7 +195,29 @@ export async function openDuplicates() {
   const historyButton = btn('最近清理记录', () => switchView(true), '', 'clock');
   reviewButton.setAttribute('aria-pressed', 'true');
   historyButton.setAttribute('aria-pressed', 'false');
-  tabs.append(reviewButton, historyButton);
+  tabs.append(reviewButton, historyButton, btn('已忽略列表', async () => {
+    const list = dialog('已忽略列表');
+    list.className = 'ignore-list';
+    async function refresh() {
+      const records = await api('duplicates/ignores');
+      entries.replaceChildren();
+      if (!records.length) entries.append(el('p', '暂无忽略记录'));
+      for (const record of records) {
+        const row = el('section', '', 'dup-record');
+        row.append(el('strong', record.reason === 'different_version' ? '保留不同版本' : '非重复'),
+          el('small', new Date(record.created_at).toLocaleString()),
+          el('p', record.path_a), el('p', record.path_b), btn('取消忽略', async () => {
+            await api('duplicates/ignores/' + record.id, 'DELETE');
+            await refresh();
+            await load();
+          }));
+        entries.append(row);
+      }
+    }
+    const entries = el('div');
+    list.append(entries);
+    await refresh();
+  }));
   box.append(tabs, review, history);
 
   async function switchView(showHistory) {
@@ -217,9 +253,9 @@ export async function openDuplicates() {
       details.append(el('small', timestamp + ' · 移入回收站 ' + record.trash_count + ' 部'),
         el('strong', '保留 · ' + record.keep_filename), el('small', record.trash_filenames.join('、')));
       row.append(details);
-      if (record.state === 'undone') {
-        const done = el('span', '已撤销', 'dup-done');
-        done.title = new Date(record.undone_at).toLocaleString();
+      if (record.state !== 'available') {
+        const done = el('span', record.state === 'expired' ? '已失效' : '已撤销', 'dup-done');
+        if (record.undone_at) done.title = new Date(record.undone_at).toLocaleString();
         row.append(done);
       } else {
         const error = el('small', '', 'field-error');
@@ -271,13 +307,18 @@ export async function openDuplicates() {
     }
   }
 
-  async function load() {
+  async function load(feedback = false) {
     const ticket = ++version;
     const params = new URLSearchParams({ cross_root_only: cross.checked });
     if (preferred.value) params.set('preferred_root_id', preferred.value);
     const result = await api('duplicates/results?' + params);
     if (ticket !== version || !box.open) return;
     const groups = result.groups;
+    if (feedback) {
+      const hits = groups.filter(g => g.copies.some(v => String(v.root_id) === preferred.value)).length;
+      notify(!preferred.value ? '已恢复默认推荐' : hits ? '已按所选目录更新推荐，命中 ' + hits + ' 组' :
+        '当前结果中没有所选目录的影片');
+    }
     const visual = groups.filter(g => g.type === 'visual').length;
     const links = groups.reduce((n, g) => n + g.hardlink_groups, 0);
     summary.textContent = [stages[status.stage], '精确 ' + (groups.length - visual) + ' 组',
@@ -298,7 +339,12 @@ export async function openDuplicates() {
       current = i;
       for (const b of list.children) b.removeAttribute('aria-current');
       list.children[i].setAttribute('aria-current', 'true');
-      detail.replaceChildren(comparison(groups[i], submit));
+      detail.replaceChildren(comparison(groups[i], submit, async reason => {
+        const group = groups[i];
+        if (!confirm('对整组 ' + group.copies.length + ' 部影片不再提示？可在已忽略列表恢复。')) return;
+        await api('duplicates/ignore', 'POST', { video_ids: group.copies.map(v => v.id), reason });
+        await load();
+      }));
     }
     groups.forEach((group, i) => {
       const type = group.type === 'visual' ? '相似 ' + Math.round(group.similarity * 100) + '%' :
@@ -313,14 +359,18 @@ export async function openDuplicates() {
 
   async function poll(action) {
     clearTimeout(timer);
-    version++;
-    start.disabled = stop.disabled = true;
+    const ticket = ++version;
+    if (action === 'scan') start.disabled = true;
+    if (action === 'cancel') stop.disabled = true;
     try {
       const options = { mode: mode.value, cross_root_only: cross.checked };
       const first = !status;
-      status = action ? await api('duplicates/' + action, 'POST', action === 'scan' ? options : undefined) :
+      const next = action ? await api('duplicates/' + action, 'POST', action === 'scan' ? options : undefined) :
         await api('duplicates/status');
-      if (!box.open) return;
+      if (ticket !== version || !box.open) return;
+      status = next;
+      start.disabled = status.running;
+      stop.disabled = !status.running;
       if (first || status.running) {
         mode.value = status.mode;
         cross.checked = status.cross_root_only;
@@ -336,18 +386,19 @@ export async function openDuplicates() {
       body.replaceChildren(el('div', '正在检测，关闭工作台后仍会在后台继续。', 'dup-empty'));
       timer = setTimeout(safe(() => poll()), 400);
     } catch (error) {
-      if (box.open && (status?.running || error.status === 409)) timer = setTimeout(safe(() => poll()), 1200);
-      throw error;
-    } finally {
+      if (ticket !== version || !box.open) return;
       start.disabled = !!status?.running;
       stop.disabled = !status?.running;
+      if (status?.running || error.status === 409) timer = setTimeout(safe(() => poll()), 1200);
+      throw error;
     }
   }
   preferred.onchange = safe(() => {
     localStorage.setItem('duplicateRoot', preferred.value);
-    return load();
+    return load(true);
   });
   cross.onchange = safe(() => { current = 0; return load(); });
+  stop.disabled = true;
   await poll();
 }
 

@@ -110,6 +110,23 @@ def open_paused(page, name="B.mp4"):
     return movie
 
 
+def test_native_fullscreen_hit_target_and_escape(tmp_path, monkeypatch):
+    with browser_library(tmp_path, monkeypatch) as (page, api):
+        open_paused(page)
+        player = page.locator("dialog.player[open]")
+        expect(player).to_have_attribute("aria-modal", "true")
+        for width in (390, 1280):
+            page.set_viewport_size({"width": width, "height": 844})
+            button(player, "全屏").click()
+            expect(page.locator("html:fullscreen")).to_have_count(1)
+            assert player.evaluate("d => d.contains(document.elementFromPoint(innerWidth/2, innerHeight/2))")
+            page.keyboard.press("Escape")
+            expect(page.locator("html:fullscreen")).to_have_count(0)
+            expect(player).to_be_visible()
+        button(player, "关闭").click()
+        expect(page.locator("body > [inert]")).to_have_count(0)
+
+
 def test_fullscreen_geometry_layers_and_draft(tmp_path, monkeypatch):
     with browser_library(tmp_path, monkeypatch, show_scrollbars=True) as (page, api):
         external = offline_page(page, api)

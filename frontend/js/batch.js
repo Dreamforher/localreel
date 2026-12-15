@@ -60,10 +60,42 @@ $('#manage').onclick = safe(async () => {
     for (const tag of tags) {
       const row = el('div', undefined, 'row');
       row.append(el('strong', tag.name + ' · ' + tag.count + ' 部'),
+        btn('层级与别名', () => relations(tag, tags)),
         btn('改名或合并', () => edit(tag, tags)),
         btn('删除', () => remove(tag), 'btn-danger'));
       rows.append(row);
     }
+  }
+
+  function relations(tag, tags) {
+    const editor = dialog('层级与别名 · ' + tag.name);
+    editor.className = 'tag-relations';
+    const path = 'tags/' + tag.id;
+    const parent = options('父标签', [['无父标签', ''],
+      ...tags.filter(t => t.id !== tag.id).map(t => [t.name, t.id])]);
+    parent.value = tag.parent_id || '';
+    const [label, alias] = field('新别名');
+    alias.placeholder = '输入后可按别名检索';
+    const aliases = el('div', '', 'tag-aliases');
+    const drawAliases = () => aliases.replaceChildren(...tag.aliases.map(item =>
+      btn('移除别名 · ' + item.alias, async () => {
+        await api(path + '/aliases/' + item.id, 'DELETE');
+        tag.aliases = tag.aliases.filter(a => a.id !== item.id);
+        drawAliases();
+        change();
+      })));
+    drawAliases();
+    editor.append(el('strong', '父标签'), parent, btn('保存父标签', async () => {
+      const result = await api(path + '/hierarchy', 'PATCH', { parent_id: Number(parent.value) || null });
+      tag.parent_id = result.parent_id;
+      change();
+      notify('已保存父标签');
+    }), aliases, label, btn('添加别名', async () => {
+      tag.aliases.push(await api(path + '/aliases', 'POST', { alias: alias.value }));
+      alias.value = '';
+      drawAliases();
+      change();
+    }));
   }
 
   function edit(tag, tags) {
@@ -99,6 +131,9 @@ const chosen = state.batch;
 const bar = $('#selection');
 const counter = el('strong');
 counter.setAttribute('aria-live', 'polite');
+const rename = btn('批量改名', renameBatch);
+rename.dataset.short = '改名';
+rename.setAttribute('aria-label', '批量改名');
 const apply = btn('批量整理', editBatch, 'btn-primary');
 const join = btn('加入片单', () => {
   const ids = state.visibleIds.filter(id => chosen.has(id));
@@ -117,40 +152,73 @@ new ResizeObserver(([entry]) => {
 function draw(changed = true) {
   if (changed) generation++;
   counter.textContent = '已选 ' + chosen.size + ' / ' + limit + ' 部';
-  join.disabled = apply.disabled = loading || !chosen.size;
+  rename.disabled = join.disabled = apply.disabled = loading || !chosen.size;
   for (const box of boxes()) {
     box.parentNode.hidden = bar.hidden;
     box.checked = chosen.has(Number(box.value));
     box.disabled = !box.checked && chosen.size >= limit;
   }
 }
+let anchor;
 function clear() {
+  anchor = undefined;
   chosen.clear();
   draw();
 }
+
+function enter() {
+  if (bar.hidden) $('#batch').click();
+}
+
+function choose(ids, replace = false, warn = true) {
+  if (replace) chosen.clear();
+  for (const id of ids) {
+    if (chosen.has(id)) continue;
+    if (chosen.size === limit) {
+      if (warn) notify('最多选择 200 部影片');
+      break;
+    }
+    chosen.add(id);
+  }
+  draw();
+}
+
+export function selectLoaded() {
+  enter();
+  choose(state.visibleIds);
+}
+
+function pick(id, range) {
+  enter();
+  const ids = state.visibleIds;
+  const start = ids.indexOf(anchor);
+  const end = ids.indexOf(id);
+  if (range && start >= 0 && end >= 0) {
+    return choose(ids.slice(Math.min(start, end), Math.max(start, end) + 1));
+  }
+  anchor = id;
+  if (chosen.delete(id)) draw();
+  else choose([id]);
+}
+
 export function selection(id) {
   return {
     count: chosen.size,
     selected: chosen.has(id),
     edit: () => apply.click(),
     clear,
-    toggle() {
-      if (bar.hidden) $('#batch').click();
-      if (!chosen.delete(id)) {
-        if (chosen.size >= limit) return notify('最多选择 200 部影片');
-        chosen.add(id);
-      }
-      draw();
-    },
+    toggle: () => pick(id),
   };
 }
 const selectionTools = el('div', '', 'selection-tools');
-selectionTools.append(btn('全选已加载', () => {
-  const loaded = state.visibleIds;
-  if (loaded.length > limit) return notify('已加载超过 200 部，请分批选择');
-  loaded.forEach(id => chosen.add(id));
-  draw();
-}), btn('取消选择', clear), join);
+const all = btn('全选已加载', selectLoaded);
+const reset = btn('取消选择', clear);
+for (const [button, short] of [[all, '全选'], [reset, '取消'], [apply, '整理']]) {
+  button.setAttribute('aria-label', button.textContent);
+  button.dataset.short = short;
+}
+selectionTools.append(all, btn('反选', () => choose(state.visibleIds.filter(id => !chosen.has(id)), true)),
+  reset, join, rename);
 bar.append(counter, selectionTools, apply);
 
 $('#batch').onclick = () => {
@@ -182,14 +250,150 @@ document.addEventListener('card', ({ detail: { frame, v } }) => {
   input.value = v.id;
   input.setAttribute('aria-label', '选择 ' + v.filename);
   input.checked = chosen.has(v.id);
-  input.onchange = () => {
-    if (input.checked && chosen.size < limit) chosen.add(v.id);
-    else chosen.delete(v.id);
-    draw();
-  };
+  input.onclick = event => pick(v.id, event.shiftKey);
   label.prepend(input);
   frame.append(label);
 });
+
+const grid = $('#cards');
+// Capture before cover playback and the delayed inspector click.
+grid.addEventListener('click', event => {
+  if (bar.hidden && !event.ctrlKey && !event.metaKey) return;
+  const card = event.target.closest('article[data-id]');
+  if (!card || event.target.closest('button:not(.cover,.filename),label,input,a')) return;
+  event.stopPropagation();
+  pick(Number(card.dataset.id), event.shiftKey);
+}, true);
+
+grid.addEventListener('pointerdown', event => {
+  if (event.target !== grid || event.pointerType !== 'mouse' || event.button !== 0) return;
+  event.preventDefault();
+  const { clientX: x, clientY: y, pointerId } = event;
+  const base = event.ctrlKey || event.metaKey ? [...chosen] : [];
+  const rect = el('div', '', 'marquee');
+  let warned = false;
+  grid.setPointerCapture(pointerId);
+  function move(e) {
+    if (e.pointerId !== pointerId) return;
+    const width = Math.abs(e.clientX - x), height = Math.abs(e.clientY - y);
+    if (!rect.isConnected) {
+      if (Math.max(width, height) < 5) return;
+      // Defer the toolbar's layout shift until the mouse is released.
+      if (bar.hidden) bar.classList.add('marquee-start');
+      enter();
+      $('#batch').addEventListener('click', finish);
+      document.body.append(rect);
+    }
+    const left = Math.min(x, e.clientX), top = Math.min(y, e.clientY);
+    Object.assign(rect.style, {
+      left: left + 'px', top: top + 'px', width: width + 'px', height: height + 'px',
+    });
+    const ids = new Set(base);
+    for (const card of grid.querySelectorAll('article')) {
+      const b = card.getBoundingClientRect();
+      if (b.right >= left && b.left <= left + width && b.bottom >= top && b.top <= top + height) {
+        ids.add(Number(card.dataset.id));
+      }
+    }
+    if (ids.size === chosen.size && [...ids].every(id => chosen.has(id))) return;
+    choose(ids, true, !warned);
+    warned ||= ids.size > limit;
+  }
+  grid.addEventListener('pointermove', move);
+  function finish() {
+    grid.removeEventListener('pointermove', move);
+    grid.removeEventListener('lostpointercapture', finish);
+    $('#batch').removeEventListener('click', finish);
+    bar.classList.remove('marquee-start');
+    rect.remove();
+  }
+  grid.addEventListener('lostpointercapture', finish);
+});
+
+function renameBatch() {
+  const ids = [...chosen];
+  const path = 'videos/batch-rename/';
+  let busy = false;
+  const box = dialog('批量改名', () => { if (!busy) box.close(); });
+  box.className = 'rename-dialog';
+  const mode = options('改名模式', [['模板模式', 'template'], ['正则替换', 'regex']]);
+  const fields = [
+    ['template', '命名模板', '{name}_{index:02d}'], ['start_index', '起始序号', '1'],
+    ['prefix', '前缀'], ['suffix', '后缀'], ['pattern', '正则表达式'], ['replacement', '替换为'],
+  ];
+  const controls = fields.map(([key, title, value]) => {
+    const [label, input] = field(title, value);
+    if (key === 'start_index') {
+      input.type = 'number';
+      input.min = 0;
+    }
+    return { key, label, input };
+  });
+  const help = el('small', '可用 {folder}、{name}、{index:02d}、{prefix}、{suffix}，扩展名保持不变。');
+  const preview = el('section');
+  preview.setAttribute('aria-live', 'polite');
+  let version = 0, timer, payload;
+  const submit = btn('确认改名', async () => {
+    if (!payload || busy) return;
+    busy = submit.disabled = true;
+    controls.forEach(c => { c.input.disabled = true; });
+    mode.disabled = true;
+    try {
+      const result = await api(path + 'apply', 'POST', payload);
+      clear();
+      change();
+      const undo = btn('撤销批量改名', async () => {
+        undo.disabled = true;
+        try {
+          await api(path + 'undo/' + result.batch_id, 'POST');
+          change();
+          box.close();
+          notify('已撤销批量改名');
+        } finally {
+          undo.disabled = false;
+        }
+      });
+      box.replaceChildren(box.firstChild, el('p', '已改名 ' + result.renamed_count + ' 部影片'), undo);
+    } catch (error) {
+      controls.forEach(c => { c.input.disabled = false; });
+      mode.disabled = false;
+      update();
+      throw error;
+    } finally {
+      busy = false;
+    }
+  }, 'btn-primary');
+  function update() {
+    const ticket = ++version;
+    clearTimeout(timer);
+    payload = null;
+    submit.disabled = true;
+    preview.textContent = '正在预览…';
+    const rule = { video_ids: ids, mode: mode.value };
+    help.hidden = mode.value === 'regex';
+    controls.forEach(({ key, label, input }) => {
+      label.hidden = ['pattern', 'replacement'].includes(key) !== help.hidden;
+      if (!label.hidden) rule[key] = key === 'start_index' ? Number(input.value) : input.value;
+    });
+    timer = setTimeout(async () => {
+      try {
+        const result = await api(path + 'preview', 'POST', rule);
+        if (ticket !== version || !box.open) return;
+        preview.replaceChildren(...result.items.map(item => el('p',
+          item.old_name + ' → ' + item.new_name + (item.conflict ? ' · 冲突：' + item.conflict : ''),
+          item.conflict ? 'rename-conflict' : '')));
+        payload = { ...rule, digest: result.digest };
+        submit.disabled = result.items.some(i => i.conflict) || !result.items.some(i => i.changed);
+      } catch (error) {
+        if (ticket === version) preview.textContent = error.message;
+      }
+    }, 180);
+  }
+  box.append(mode, help, ...controls.map(c => c.label), preview, submit);
+  box.oninput = mode.onchange = update;
+  box.addEventListener('close', () => clearTimeout(timer));
+  update();
+}
 
 async function editBatch() {
   const ticket = generation;

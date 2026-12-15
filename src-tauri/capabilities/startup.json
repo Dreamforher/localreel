@@ -1,5 +1,12 @@
 {
   "identifier": "startup",
   "windows": ["main"],
-  "permissions": ["launch-service"]
+  "permissions": [
+    "launch-service",
+    "core:window:allow-start-dragging",
+    "core:window:allow-minimize",
+    "core:window:allow-toggle-maximize",
+    "core:window:allow-close",
+    "core:window:allow-is-maximized"
+  ]
 }

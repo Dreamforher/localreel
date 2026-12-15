@@ -112,6 +112,19 @@ def test_playlist_sidebar_add_reorder_and_delete(tmp_path, monkeypatch):
         link.click()
         titles = page.locator(".playlist-title strong")
         expect(titles).to_have_text(["A-1.mp4", "B.mp4"])
+        covers = page.locator(".playlist-cover img")
+        expect(covers).to_have_count(2)
+        expect(covers.first).to_have_attribute("loading", "lazy")
+        expect(covers.first).to_have_attribute("draggable", "false")
+        for width, size in ((390, (60, 34)), (1280, (72, 40))):
+            page.set_viewport_size({"width": width, "height": 844})
+            rect = covers.first.bounding_box()
+            assert (rect["width"], rect["height"]) == size
+            info = page.locator(".playlist-info").first.bounding_box()
+            assert rect["x"] + rect["width"] < info["x"] and info["width"] > 0
+            assert abs(rect["y"] + rect["height"]/2 - info["y"] - info["height"]/2) < 1
+        covers.first.dispatch_event("error")
+        expect(covers).to_have_count(1)
         button(page, "下移").first.press("Enter")
         expect(titles).to_have_text(["B.mp4", "A-1.mp4"])
         rows = page.locator(".playlist-item")
@@ -119,6 +132,12 @@ def test_playlist_sidebar_add_reorder_and_delete(tmp_path, monkeypatch):
         rows.last.drag_to(rows.first)
         expect(titles).to_have_text(["A-1.mp4", "B.mp4"])
         expect(rows.first.locator(":focus")).to_have_count(1)
+        page.locator("#conceal").evaluate("n => { n.checked = true; n.dispatchEvent(new Event('change', {bubbles:true})) }")
+        requests = []
+        page.on("request", lambda r: requests.append(r.url) if "/thumb" in r.url else None)
+        link.click()
+        expect(covers).to_have_count(0)
+        assert not requests
         link.click(button="right")
         page.get_by_role("menuitem", name="改名").click()
         page.get_by_label("片单名称").fill("假期")

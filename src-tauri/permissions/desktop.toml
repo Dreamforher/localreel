@@ -6,4 +6,9 @@ commands.allow = ["start_backend", "exit_startup"]
 [[permission]]
 identifier = "desktop-controls"
 description = "Expose desktop preferences and directory selection to the library"
-commands.allow = ["pick_folder", "get_autostart", "set_autostart", "desktop_info"]
+commands.allow = ["pick_folder", "close_to_tray", "get_autostart", "set_autostart", "desktop_info"]
+
+[[permission]]
+identifier = "native-mpv"
+description = "Detect and launch mpv for a local file"
+commands.allow = ["desktop_mpv_status", "desktop_mpv_play"]

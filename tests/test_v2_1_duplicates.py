@@ -12,6 +12,7 @@ from backend import catalog, duplicates, moves, playback, sprites
 from backend.db import database, now
 from test_catalog import add, items, ok, wait
 from test_desktop_acceptance import wait_until
+from test_aesthetic_polish import check_surface
 from test_phase10_ui import browser_library, button
 
 API = "/api/duplicates/"
@@ -221,6 +222,57 @@ def test_verify_without_writer_lock_and_recheck_after_hash(client, tmp_path, mon
     ok(resolve(client, ids["a"], ids["b"], merge_metadata=False))
     kept, = items(client)
     assert not kept["notes"] and not kept["rating"]
+
+
+def test_visual_root_before_resolution():
+    rows = {i: dict(id=i, root_id=i, filename=str(i), root_name=str(i), rel_path=str(i),
+                    size_bytes=100, file_identity=str(i), mtime=0, duration_sec=10, width=640*i,
+                    height=360*i, is_favorite=False, rating=None, notes="", tags=[], play_count=0,
+                    thumb_status="missing", cover_version=0, baseline={}) for i in (1, 2)}
+    match = duplicates.Match("visual", [duplicates.Source(row, {}, ()) for row in rows.values()])
+    assert match.result(rows, "1")["recommended_keep_id"] == 1
+    assert match.result(rows, "3")["recommended_keep_id"] == 2
+
+
+def test_poll_and_group_defaults(tmp_path, monkeypatch):
+    with browser_library(tmp_path, monkeypatch) as (page, api):
+        status = ok(api.get(API + "status"))
+        running = dict(status, running=True, stage="size")
+        page.route("**/duplicates/status", lambda route: route.fulfill(json=running))
+        page.route("**/duplicates/cancel", lambda route: route.fulfill(json=status))
+        video = dict(items(api)[0], thumb_status="missing", tags=[], size=100)
+        copies = [dict(video, id=i, hardlink_group=str(i // 2)) for i in range(4)]
+        exact = dict(type="exact", recommended_keep_id=0, copies=copies, hardlink_groups=2, redundant_bytes=100)
+        visual = dict(exact, type="visual", copies=copies[1:3], recommended_keep_id=1, similarity=.9)
+        page.route("**/duplicates/results?*", lambda route: route.fulfill(
+            json=dict(groups=[exact, visual], redundant_bytes=100)))
+        page.locator("#duplicates").click()
+        box = page.locator(".dup-dialog")
+        stop = button(box, "停止")
+        expect(stop).to_be_enabled()
+        stop.evaluate("""b => {
+            window.flicker = false;
+            new MutationObserver(records => {
+              if (b.disabled || records.some(r => r.oldValue !== null)) window.flicker = true;
+            }).observe(b, {attributes:true, attributeOldValue:true, attributeFilter:['disabled']});
+        }""")
+        with page.expect_response("**/duplicates/status"):
+            pass
+        assert not page.evaluate("window.flicker")
+        stop.click()
+        trash = box.locator(".dup-pick input[type=checkbox]")
+        expect(trash).to_have_count(4)
+        expect(trash.nth(1)).to_be_disabled()
+        expect(trash.nth(2)).to_be_checked()
+        expect(trash.nth(3)).not_to_be_checked()
+        box.locator(".dup-pick input[type=radio]").last.check()
+        expect(trash.first).to_be_checked()
+        expect(trash.nth(2)).to_be_disabled()
+        height = box.bounding_box()["height"]
+        box.locator(".dup-list button").last.click()
+        expect(trash).to_have_count(2)
+        expect(box.locator(".dup-pick input[type=checkbox]:checked")).to_have_count(0)
+        assert box.bounding_box()["height"] == height
 
 
 def test_visual_existing_sheets_only(client, tmp_path, monkeypatch):
@@ -454,12 +506,23 @@ def test_browser_review_merge_refresh_and_no_external_requests(tmp_path, monkeyp
         expect(cards).to_have_count(2)
         expect(box.locator(".dup-preview img")).to_have_count(2)
         expect(box.locator(".dup-keep")).to_contain_text("B.mp4")
+        expect(box.locator(".dup-pick input[type=checkbox]:checked")).to_have_count(1)
+        preferred = box.locator('select[aria-label="偏好保留目录"]')
+        preferred.evaluate("s => { s.selectedIndex = 1; s.dispatchEvent(new Event('change')) }")
+        expect(page.locator("#toast")).to_contain_text("命中 1 组")
         for width in (390, 767, 768, 1280):
             page.set_viewport_size({"width": width, "height": 880})
             for theme in ("dark", "light"):
                 page.locator("html").evaluate("(e,t) => e.dataset.theme=t", theme)
                 assert box.evaluate("""d => d.scrollWidth <= d.clientWidth &&
                     [...d.querySelectorAll('*')].every(e => getComputedStyle(e).backdropFilter==='none')""")
+                check_surface(page, ".dup-dialog")
+                assert cards.evaluate_all("""cards => {
+                    const rows = cards.map(c => Array.from(c.querySelectorAll('.dup-specs > div'),
+                        row => row.getBoundingClientRect().top));
+                    return rows[0].length === 8 && rows[0].every((y, i) => y === rows[1][i]);
+                }""")
+        expect(box.locator(".dup-better").filter(has_text="已收藏")).to_have_count(1)
         assert cards.first.bounding_box()["x"] < cards.last.bounding_box()["x"]
         box.get_by_role("radio", name="保留 A-1.mp4").check()
         box.get_by_role("checkbox", name="移入回收站 B.mp4").check()
@@ -502,6 +565,10 @@ def test_preserve_valid_conflict_choices_and_reject_stale_review(tmp_path, monke
         button(box, "开始检测").click()
         box.get_by_role("radio", name="保留 A-1.mp4").check()
         box.get_by_role("checkbox", name="移入回收站 B.mp4").check()
+        third = box.get_by_role("checkbox", name="移入回收站 C.mp4")
+        expect(third).to_be_checked()
+        third.uncheck()
+        expect(third).not_to_be_checked()
         notes = box.locator('select[name="notes"]')
         rating = box.locator('select[name="rating"]')
         notes.select_option(str(b))

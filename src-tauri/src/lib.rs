@@ -1,4 +1,5 @@
 mod backend;
+mod mpv;
 
 use backend::Backend;
 use tauri::{
@@ -11,7 +12,7 @@ use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_window_state::StateFlags;
 
 #[tauri::command]
-async fn start_backend(app: AppHandle) -> Result<(), String> {
+async fn start_backend(app: AppHandle) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || app.state::<Backend>().start())
         .await
         .map_err(|e| e.to_string())?
@@ -40,6 +41,18 @@ async fn pick_folder(window: WebviewWindow) -> Result<Option<String>, String> {
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn close_to_tray(app: AppHandle, enabled: Option<bool>) -> Result<bool, String> {
+    let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
+    let path = dir.join("close-to-tray");
+    if let Some(value) = enabled {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        std::fs::write(path, value.to_string()).map_err(|e| e.to_string())?;
+        return Ok(value);
+    }
+    Ok(std::fs::read_to_string(path).ok().as_deref() != Some("false"))
 }
 
 #[tauri::command]
@@ -127,7 +140,7 @@ fn tray(app: &AppHandle) -> tauri::Result<()> {
             "copy" => {
                 let app = app.clone();
                 tauri::async_runtime::spawn_blocking(move || {
-                    let result = backend::lan_url()
+                    let result = backend::lan_url(app.state::<Backend>().port())
                         .ok_or("未找到可用的局域网地址，请检查网络连接。")
                         .and_then(|url| {
                             arboard::Clipboard::new()
@@ -164,18 +177,56 @@ fn tray(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
+fn log_failure(error: impl std::fmt::Display) {
+    use std::io::Write;
+    let path = std::env::temp_dir().join("rasbora-desktop-crash.log");
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = writeln!(
+            file,
+            "{:?} v{} {error}",
+            std::time::SystemTime::now(),
+            env!("CARGO_PKG_VERSION")
+        );
+    }
+}
+
+fn configure_webview() -> std::io::Result<()> {
+    // WebView2 needs to create its own profile lock. Keep it alongside the
+    // writable library instead of relying on access to LocalAppData.
+    if std::env::var_os("WEBVIEW2_USER_DATA_FOLDER").is_none() {
+        let root = backend::project_root().map_err(std::io::Error::other)?;
+        let profile = root
+            .join(std::env::var_os("APP_DATA_DIR").unwrap_or_else(|| "data".into()))
+            .join("webview2");
+        std::fs::create_dir_all(&profile)?;
+        std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", dunce::canonicalize(profile)?);
+    }
+    Ok(())
+}
+
 pub fn run() {
-    tauri::Builder::default()
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        log_failure(info);
+        previous(info);
+    }));
+    if let Err(error) = configure_webview() {
+        log_failure(format_args!(
+            "WebView2 profile unavailable, using default: {error}"
+        ));
+    }
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
         .plugin(
             tauri::plugin::Builder::<Wry>::new("navigation")
-                .on_navigation(|_, url| {
-                    matches!(
-                        url.origin().ascii_serialization().as_str(),
-                        "http://tauri.localhost"
-                            | "http://127.0.0.1:8000"
-                            | "http://localhost:8000"
-                    )
+                .js_init_script("window.__RASBORA_DESKTOP__ = true;")
+                .on_navigation(|view, url| {
+                    url.origin().ascii_serialization() == "http://tauri.localhost"
+                        || view.state::<Backend>().accepts(url)
                 })
                 .build(),
         )
@@ -194,13 +245,8 @@ pub fn run() {
                 let in_library = window
                     .get_webview_window("main")
                     .and_then(|w| w.url().ok())
-                    .is_some_and(|url| {
-                        matches!(
-                            url.origin().ascii_serialization().as_str(),
-                            "http://127.0.0.1:8000" | "http://localhost:8000"
-                        )
-                    });
-                if in_library {
+                    .is_some_and(|url| window.state::<Backend>().accepts(&url));
+                if in_library && close_to_tray(window.app_handle().clone(), None).unwrap_or(true) {
                     let _ = window.hide();
                 } else {
                     window.app_handle().exit(0);
@@ -211,15 +257,38 @@ pub fn run() {
             start_backend,
             exit_startup,
             pick_folder,
+            close_to_tray,
             get_autostart,
             set_autostart,
-            desktop_info
+            desktop_info,
+            mpv::desktop_mpv_status,
+            mpv::desktop_mpv_play
         ])
         .build(tauri::generate_context!())
-        .expect("无法初始化映库桌面应用")
-        .run(|app, event| {
-            if matches!(event, tauri::RunEvent::Exit) {
-                app.state::<Backend>().stop();
-            }
+        .unwrap_or_else(|error| {
+            log_failure(format_args!("无法初始化映库桌面应用：{error}"));
+            std::process::exit(1);
         });
+    app.run(|app, event| {
+        if matches!(event, tauri::RunEvent::Exit) {
+            app.state::<Backend>().stop();
+        }
+    });
+}
+
+#[test]
+fn remote_patterns_match_dynamic_loopback_ports() {
+    let acl: serde_json::Value =
+        serde_json::from_str(include_str!("../capabilities/default.json")).unwrap();
+    let patterns: Vec<tauri::utils::url::UrlPattern> =
+        serde_json::from_value(acl["remote"]["urls"].clone()).unwrap();
+    let matches = |url: &str| {
+        patterns
+            .iter()
+            .any(|pattern| pattern.test(&url.parse().unwrap()))
+    };
+    assert!(matches("http://127.0.0.1:8000/"));
+    assert!(matches("http://127.0.0.1:54123/library"));
+    assert!(matches("http://localhost:54123/"));
+    assert!(!matches("http://192.168.1.1:8000/"));
 }

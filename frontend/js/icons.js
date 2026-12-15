@@ -1,5 +1,9 @@
 // Geometry is local and static. Library titles and paths never enter the SVG markup.
 const paths = {
+  maximize: 'M5 5h14v14H5z',
+  unmaximize: 'M5 8h11v11H5zM8 8V5h11v11h-3',
+  upload: 'M12 16V3m-5 5 5-5 5 5M4 15v6h16v-6',
+  download: 'M12 3v12m-5-5 5 5 5-5M4 15v6h16v-6',
   pause: 'M6 4h4v16H6zM14 4h4v16h-4z',
   volume: 'M3 9h4l5-5v16l-5-5H3zM16 8q4 4 0 8M19 5q7 7 0 14',
   mute: 'M3 9h4l5-5v16l-5-5H3zM16 9l6 6m0-6-6 6',
@@ -47,6 +51,7 @@ const paths = {
   shield: 'M12 2 3.5 5v6q0 7 8.5 11 8.5-4 8.5-11V5zM8.5 11.5l2.5 2.6 5-5',
   check: 'M3 4h18v16H3zM8 12l3 3 5-6',
   photo: 'M3 4h18v16H3zM3 17l5-5 4 4 4-5 5 5M16 8h.2',
+  people: 'M16 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0M4 21a8 7 0 0 1 16 0M3 7V3h4m10 0h4v4',
 };
 
 const ns = 'http://www.w3.org/2000/svg';

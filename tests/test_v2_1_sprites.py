@@ -288,12 +288,19 @@ def test_desktop_hover_conceal_timeline_and_settings(tmp_path, monkeypatch):
         cover.hover(position={"x": 3, "y": 24})
         canvas = cover.locator("canvas")
         expect(canvas).to_have_attribute("data-frame", "0")
+        assert cover.evaluate("""node => {
+            const bar = getComputedStyle(node, '::after');
+            const progress = node.querySelector('progress');
+            return bar.height === '3px' && (!progress || getComputedStyle(progress).visibility === 'hidden');
+        }""")
         first = canvas.evaluate("c=>c.toDataURL()")
         cover.hover(position={"x": cover.bounding_box()["width"] - 5, "y": 70})
         expect(canvas).to_have_attribute("data-frame", "23")
+        assert cover.evaluate("node => Number(node.style.getPropertyValue('--sprite-progress')) > .9")
         assert canvas.evaluate("c=>c.toDataURL()") != first
         page.mouse.move(1, 1)
         expect(canvas).to_have_count(0)
+        assert cover.evaluate("node => !node.style.getPropertyValue('--sprite-progress')")
         cover.click()
         seek = page.get_by_role("slider", name="播放进度")
         expect(seek).to_be_enabled()

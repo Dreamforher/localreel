@@ -1,13 +1,9 @@
-import { btn, el, time } from './ui.js';
+import { api, btn, el, safe, time } from './ui.js';
 import { timelinePreview } from './sprites.js';
 
-export function timeline(engine, id, osd) {
+export function timeline(engine, id, osd, play) {
   const key = 'bookmarks:' + id;
   let points = [];
-  try {
-    const saved = JSON.parse(localStorage.getItem(key));
-    if (Array.isArray(saved)) points = saved.filter(n => Number.isFinite(n) && n >= 0);
-  } catch { /* Discard an invalid local bookmark list. */ }
   const state = engine.getState;
   const rail = el('div', '', 'seek-rail');
   const buffered = el('div', '', 'buffered');
@@ -81,32 +77,148 @@ export function timeline(engine, id, osd) {
   actions.append(btn('设 A 点', () => setLoop('a')), btn('设 B 点', () => setLoop('b')),
     btn('开关循环', () => setLoop('toggle')), btn('清除', () => setLoop('clear')));
   const list = el('div', '', 'bookmarks');
-  tools.append(status, actions, btn('添加时间书签', bookmark, '', 'plus'), list);
+  const path = 'videos/' + id + '/markers';
+  const editor = el('form', '', 'marker-editor');
+  const downloads = el('div', '', 'bookmarks clip-files');
+  const hint = el('small', '无损流复制导出，起止点自动对齐最近关键帧');
+  editor.hidden = true;
+  tools.append(status, actions, btn('添加时间书签', () => edit(), '', 'plus'),
+    btn('保存 A-B 片段', () => end === null ? osd('请先设置 A 和 B 点') :
+      edit({ start_sec: start, end_sec: end })), editor, list, hint,
+    btn('查看已导出切片', () => showFiles()), downloads);
+
+  function edit(item = {}) {
+    editor.replaceChildren();
+    editor.hidden = false;
+    function field(name, value, numeric = false) {
+      const label = el('label', name);
+      const input = el('input');
+      if (numeric) Object.assign(input, { type: 'number', min: '0', step: 'any' });
+      input.value = value ?? '';
+      label.append(input);
+      editor.append(label);
+      return input;
+    }
+    const title = field('标题', item.title);
+    const from = field('开始秒', item.start_sec ?? current(), true);
+    const to = field('结束秒', item.end_sec, true);
+    to.placeholder = '留空为单点书签';
+    const note = field('备注', item.note);
+    const tag = field('标签', item.tag_name);
+    title.required = from.required = true;
+    const save = el('button', '保存标记');
+    editor.append(save, btn('取消', () => { editor.hidden = true; }));
+    editor.onsubmit = safe(async event => {
+      event.preventDefault();
+      if (!title.value.trim()) return osd('请填写标题');
+      if (to.value && +to.value <= +from.value) return osd('结束时间须晚于开始时间');
+      save.disabled = true;
+      try {
+        await api(item.id ? 'markers/' + item.id : path, item.id ? 'PATCH' : 'POST', {
+          title: title.value, start_sec: +from.value, end_sec: to.value ? +to.value : null,
+          note: note.value, tag_name: tag.value,
+        });
+        editor.hidden = true;
+        await refresh();
+        osd('已保存标记');
+      } finally { save.disabled = false; }
+    });
+    title.focus();
+  }
+
+  async function showFiles(latest) {
+    const files = await api('exports');
+    downloads.replaceChildren();
+    if (!files.length) downloads.append(el('small', '暂无切片'));
+    for (const file of files) {
+      const row = el('div', '', 'player-row');
+      const link = el('a', '下载 ' + file.filename);
+      link.href = file.download_url;
+      link.download = file.filename;
+      row.append(link, btn('删除切片', async () => {
+        if (!confirm('删除切片 ' + file.filename + '？')) return;
+        await api('exports/' + encodeURIComponent(file.filename), 'DELETE');
+        await showFiles();
+      }));
+      downloads.append(row);
+      if (latest === file.filename) link.focus();
+    }
+    downloads.scrollIntoView({ block: 'nearest' });
+  }
+
   function renderBookmarks() {
     markers.replaceChildren();
     list.replaceChildren();
-    for (const point of points) {
+    for (const item of points) {
+      const { start_sec: a, end_sec: b } = item;
       const dot = el('i');
-      dot.style.left = percent(point);
-      markers.append(dot);
+      const duration = state().duration;
+      if (duration && a < duration) {
+        dot.style.left = percent(a);
+        if (b !== null) dot.style.width = percent(Math.min(b, duration) - a);
+        markers.append(dot);
+      }
       const row = el('div', '', 'player-row');
-      row.append(btn('跳转 ' + time(point), () => engine.seek(point)), btn('删除', () => {
-        points.splice(points.indexOf(point), 1);
-        persist();
+      row.append(btn(time(a) + (b === null ? '' : ' – ' + time(b)) + ' · ' + item.title, () => {
+        if (enabled) setLoop('clear');
+        engine.seek(a);
+        // Point bookmarks seek without changing pause state. Clips start playback.
+        if (b !== null) return play();
+      }, 'marker-jump'));
+      if (item.tag_name || item.note) row.append(el('small',
+        [item.tag_name && '#' + item.tag_name, item.note].filter(Boolean).join(' · ')));
+      if (b !== null) {
+        const copy = btn('无损导出', async () => {
+          copy.disabled = true;
+          copy.textContent = '导出中…';
+          try {
+            const result = await api('markers/' + item.id + '/export', 'POST');
+            hint.textContent = result.keyframe_note;
+            await showFiles(result.filename);
+            osd('导出完成');
+          } finally { copy.disabled = false; copy.textContent = '无损导出'; }
+        });
+        row.append(btn('循环', () => {
+          start = a;
+          end = b;
+          enabled = false;
+          setLoop('toggle');
+          engine.seek(a);
+          return play();
+        }), copy);
+      }
+      row.append(btn('编辑', () => edit(item)), btn('删除', async () => {
+        await api('markers/' + item.id, 'DELETE');
+        editor.hidden = true;
+        await refresh();
       }));
       list.append(row);
     }
   }
-  function persist() {
-    localStorage.setItem(key, JSON.stringify(points));
+  async function refresh() {
+    points = await api(path);
     renderBookmarks();
   }
-  function bookmark() {
-    const point = Math.round(state().currentTime * 1000) / 1000;
-    if (points.includes(point)) return osd('此处已有书签');
-    points.push(point);
-    points.sort((a, b) => a - b);
-    persist();
+  async function load() {
+    await refresh();
+    let saved;
+    try { saved = JSON.parse(localStorage.getItem(key)); } catch { return; }
+    if (!Array.isArray(saved)) return;
+    for (const a of new Set(saved)) {
+      if (!Number.isFinite(a) || a < 0 || points.some(p => p.start_sec === a && p.end_sec === null)) continue;
+      await api(path, 'POST', { start_sec: a, title: '书签 ' + time(a) });
+    }
+    localStorage.removeItem(key);
+    await refresh();
+  }
+  const ready = safe(load)();
+  const current = () => Math.round(state().currentTime * 1000) / 1000;
+  async function bookmark() {
+    const point = current();
+    await ready;
+    if (points.some(p => p.start_sec === point && p.end_sec === null)) return osd('此处已有书签');
+    await api(path, 'POST', { start_sec: point, title: '书签 ' + time(point) });
+    await refresh();
     osd('已添加书签 · ' + time(point));
   }
   function update() {

@@ -3,7 +3,7 @@
   max-height: 94dvh;
   padding: 20px;
 }
-.dup-dialog :is(.dup-tools, .dup-info, .dup-pick, .dup-specs, .dup-choices, .dup-conflicts) {
+.dup-dialog :is(.dup-tools, .dup-info, .dup-pick, .dup-choices, .dup-conflicts) {
   display: flex;
   align-items: center;
   gap: 8px 12px;
@@ -64,6 +64,8 @@
 .dup-cards {
   display: grid;
   grid-auto-flow: column;
+  /* Preview, title, path, shared comparison rows, hard-link hint and choices. */
+  grid-template-rows: repeat(3, auto) repeat(var(--comparison-rows), auto) auto auto;
   grid-auto-columns: minmax(min(265px, 88%), 1fr);
   gap: 12px;
   overflow-x: auto;
@@ -72,8 +74,11 @@
 }
 .dup-card {
   scroll-snap-align: start;
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-row: 1 / -1;
+  grid-template-rows: subgrid;
+  grid-template-columns: minmax(0, 1fr);
+  overflow-wrap: anywhere;
   min-width: 0;
   gap: 8px;
   padding: 12px;
@@ -84,7 +89,7 @@
 }
 .dup-card.dup-keep { border-color: var(--accent); }
 .dup-card > strong { font-size: 16px; }
-.dup-badge, .dup-specs span {
+.dup-badge {
   display: inline-block;
   padding: 3px 7px;
   border-radius: 6px;
@@ -93,6 +98,25 @@
   font-variant-numeric: tabular-nums;
 }
 .dup-badge { margin-left: 6px; color: var(--accent-text); background: var(--accent-tint); }
+.dup-specs {
+  display: grid;
+  grid-row: span var(--comparison-rows);
+  grid-template-rows: subgrid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 3px;
+  font-variant-numeric: tabular-nums;
+}
+.dup-specs > div {
+  display: grid;
+  grid-template-columns: 4em minmax(0, 1fr);
+  gap: 8px;
+  align-items: baseline;
+  padding: 5px 8px;
+  border-radius: 6px;
+}
+.dup-specs small { color: var(--label-2); }
+.dup-specs span { text-align: right; }
+.dup-specs .dup-better small { color: inherit; }
 .dup-specs .dup-better { color: var(--green); background: var(--green-tint); }
 .dup-preview, .dup-preview:hover {
   position: relative;
@@ -132,14 +156,22 @@
   padding: 4px 8px;
   font-size: 12px;
 }
-.dup-notes { max-height: 7em; overflow: auto; white-space: pre-wrap; color: var(--label-2); }
-.dup-pick { margin-top: auto; border-top: 1px solid var(--separator); padding-top: 8px; }
+.dup-notes { max-height: 7em; overflow: auto; white-space: pre-wrap; }
+.dup-pick { grid-row: -2; margin-top: auto; border-top: 1px solid var(--separator); padding-top: 8px; }
 .dup-pick label { min-height: var(--hit); cursor: pointer; }
 .dup-pick label:has(:disabled) { opacity: .55; }
 .dup-choices { margin-top: 6px; }
 .dup-conflicts, .dup-conflicts label { min-width: 0; max-width: 100%; flex-wrap: wrap; }
 .dup-warning { display: block; margin-bottom: 8px; color: var(--red); }
 .dup-dialog .dup-body + small { display: block; padding-top: 12px; border-top: 1px solid var(--separator); }
+@media (min-width: 981px) {
+  .dup-dialog[open], .dup-results:not([hidden]) { display: flex; flex-direction: column; }
+  .dup-dialog[open] { height: min(92dvh, 860px); }
+  .dup-results, .dup-body { flex: 1; min-height: 0; }
+  .dup-body { align-items: stretch; grid-template-rows: minmax(0, 1fr); }
+  .dup-list { max-height: none; align-content: start; }
+  .dup-detail, .dup-history, .dup-empty { overflow: auto; }
+}
 @media (max-width: 980px) {
   .dup-body { grid-template-columns: minmax(0, 1fr); gap: 10px; }
   .dup-list { grid-auto-flow: column; grid-auto-columns: 178px; }

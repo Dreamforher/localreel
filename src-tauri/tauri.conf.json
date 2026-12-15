@@ -1,6 +1,6 @@
 {
   "productName": "Rasbora",
-  "version": "2.2.0",
+  "version": "3.0.0",
   "identifier": "com.rasbora.desktop",
   "build": { "frontendDist": "dist" },
   "app": {
@@ -12,9 +12,18 @@
       "height": 800,
       "minWidth": 900,
       "minHeight": 600,
+      "decorations": false,
       "center": true,
       "backgroundColor": "#101623"
     }]
   },
-  "bundle": { "active": false, "icon": ["icons/icon.ico", "icons/icon.png"] }
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "publisher": "Rasbora",
+    "category": "Video",
+    "shortDescription": "映库 · 本地影片管理与播放",
+    "icon": ["icons/icon.ico", "icons/icon.png"],
+    "windows": { "webviewInstallMode": { "type": "skip" } }
+  }
 }

@@ -166,6 +166,7 @@ def test_filter_batch_delta_and_multi_client_tag_sync(tmp_path, monkeypatch):
         expect(second.locator(".tags")).to_contain_text("城市", timeout=10000)
         second.close()
         button(page, "关闭").click()
+        button(page, "退出批量选择").click()
         button(page, "播放 A-1.mp4").click()
         page.get_by_label("个人评分").select_option("5")
         first = next(r for r in items if r["filename"] == "A-1.mp4")
@@ -180,13 +181,17 @@ def test_filter_batch_delta_and_multi_client_tag_sync(tmp_path, monkeypatch):
         assert request.value.post_data_json == {"notes": "note"}
         button(page, "关闭").click()
         expect(page.locator("#cards")).to_contain_text("并发")
+        button(page, "批量选择").click()
         button(page, "全选已加载").click()
         c.delete(endpoint[:-5]).raise_for_status()
         button(page, "刷新列表").click()
         expect(bar).to_contain_text("已选 1 / 200 部")
         button(page, "回收站").click()
-        expect(page.locator("dialog")).to_contain_text("核验原盘身份")
         expect(page.locator("dialog")).to_contain_text("1 项")
+        with page.expect_response("**/api/trash/*/restore") as restored:
+            button(page, "一键还原").click()
+        assert restored.value.ok and restored.value.json()["rel_path"] == first["rel_path"]
+        assert (tmp_path / "films" / first["rel_path"]).is_file()
 
 
 def test_progress_only_and_media_burst_do_not_reload_all_pages(tmp_path, monkeypatch):
@@ -257,6 +262,7 @@ def test_phase10_legacy_library_at_scale(tmp_path, monkeypatch):
     monkeypatch.setenv("APP_DATA_DIR", str(data))
     with database() as db:
         db.executescript(BASE_SCHEMA)
+        db.execute("INSERT INTO settings VALUES('auto_scan_on_start','true')")
         db.execute(
             "INSERT INTO roots(path,name,storage_identity,created_at) VALUES(?,'旧库',?,'then')",
             (str(root), stat_identity(root.stat())),

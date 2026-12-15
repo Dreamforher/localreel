@@ -30,7 +30,7 @@ def library(client):
             ],
         )
         db.executemany(
-            "INSERT INTO tags VALUES(?,?,?)", [(1, "Trip", "trip"), (2, "夜景", "夜景"), (3, "旧", "旧")]
+            "INSERT INTO tags(id,name,key) VALUES(?,?,?)", [(1, "Trip", "trip"), (2, "夜景", "夜景"), (3, "旧", "旧")]
         )
         db.executemany(
             "INSERT INTO video_tags VALUES(?,?)",
@@ -179,8 +179,10 @@ def test_tag_impact_and_stale_baselines(library):
     def all_tags():
         return ok(c.get("/api/tags?scope=all&sort=count"))
 
-    assert all_tags()[0] == {"id": 2, "name": "夜景", "count": 5}
-    assert ok(c.get("/api/tags")) == [{"name": "Trip", "count": 2}, {"name": "夜景", "count": 2}]
+    extra = dict(parent_id=None, parent_name=None, aliases=[])
+    assert all_tags()[0] == {**extra, "id": 2, "name": "夜景", "count": 5}
+    assert ok(c.get("/api/tags")) == [{**extra, "id": 1, "name": "Trip", "count": 2},
+                                      {**extra, "id": 2, "name": "夜景", "count": 2}]
     impact = "/api/tags/2/impact?target_id=1"
     plan = ok(c.get(impact))
     assert plan["count"] == 5 and plan["merged_count"] == 6
@@ -201,7 +203,7 @@ def test_tag_impact_and_stale_baselines(library):
 
     rename(1, " Straße ")
     rename(3, "STRASSE")
-    assert all_tags() == [{"id": 1, "name": "Straße", "count": 6}]
+    assert all_tags() == [{**extra, "id": 1, "name": "Straße", "count": 6}]
     ok(c.patch("/api/videos/1/meta", json={"add_tag_names": ["new"]}))
     assert all_tags()[1]["id"] > 3
     assert c.patch("/api/videos/1/meta", json={"add_tag_ids": [3]}).status_code == 409
@@ -214,7 +216,7 @@ def test_create_and_delete_tag_without_recycling_ids(library):
     assert created.status_code == 201
     assert created.json() == {"id": 4, "name": "Straße", "count": 0}
     assert c.post("/api/tags", json={"name": "STRASSE"}).status_code == 409
-    assert created.json() in ok(c.get("/api/tags?scope=all"))
+    assert dict(created.json(), parent_id=None, parent_name=None, aliases=[]) in ok(c.get("/api/tags?scope=all"))
     assert not any(t["name"] == "Straße" for t in ok(c.get("/api/tags")))
     params = {"baseline": ok(c.get("/api/tags/4/impact"))["baseline"]}
     assert ok(c.delete("/api/tags/4", params=params)) == {"deleted": created.json(), "affected": 0}

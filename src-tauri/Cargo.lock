@@ -2552,9 +2552,10 @@ checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
 
 [[package]]
 name = "rasbora-desktop"
-version = "2.2.0"
+version = "3.0.0"
 dependencies = [
  "arboard",
+ "dunce",
  "serde",
  "serde_json",
  "tauri",

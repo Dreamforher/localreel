@@ -194,3 +194,11 @@ def password(body:Password,request:Request,response:Response):
         else:
             response.delete_cookie(COOKIE)
     return {"enabled":bool(value)}
+
+
+def require_host(request: Request):
+    if not request.app.state.access.value and (
+            not request.client or request.client.host not in ("127.0.0.1", "::1")):
+        message = ("请先在主机设置访问密码后再启用局域网上传" if request.url.path.startswith("/api/uploads")
+                   else "请在主机操作，或先设置访问密码")
+        raise HTTPException(403, message)

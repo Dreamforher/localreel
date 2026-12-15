@@ -1,13 +1,20 @@
+import hmac
+import json
+import re
+import stat
 import logging
 import os
 import sqlite3
 import time
 import uuid
+from collections import Counter
 from pathlib import Path
+from typing import Literal
 
-from fastapi import APIRouter,HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
+from .auth import require_host
 from .catalog import Name,path_fields
 from .db import database,disk_lock,now,root,video
 from .paths import checked,component,identity,stat_identity
@@ -45,16 +52,44 @@ def mkdir(body:Folder):
     return {"folder":rel}
 
 
-def rename_unique(src,dst):
+def rename_unique(src, dst, *, job=None):
     # Windows rename fails if the destination already exists.
-    for attempt in range(3):
+    delays = iter((.15, .35))
+    while True:
+        if job is not None:
+            require(matches(src, job), "源文件已改变")
         try:
             src.rename(dst)
             return
-        except PermissionError:
-            if attempt==2:
+        except PermissionError as exc:
+            # Antivirus and thumbnail readers may briefly deny a rename.
+            code = getattr(exc, "winerror", None)
+            delay = next(delays, None)
+            if code not in (None, 5, 32) or delay is None:
                 raise
-            time.sleep(.15)
+            time.sleep(delay)
+
+
+def move_subtitles(src, dst):
+    from .playback import subtitle_suffix
+
+    try:
+        names = os.listdir(src.parent)
+    except OSError:
+        return
+    for name in names:
+        if not name.lower().endswith((".srt", ".vtt")):
+            continue
+        try:
+            target = dst.with_name(dst.stem + subtitle_suffix(src, name))
+            source = src.with_name(name)
+            info = source.lstat()
+            if (stat.S_ISREG(info.st_mode) and not source.is_symlink()
+                    and not getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+                    and not os.path.lexists(target)):
+                rename_unique(source, target)
+        except (HTTPException, OSError, ValueError):
+            continue
 
 
 def finish(db, job):
@@ -125,7 +160,8 @@ def reconcile(db, job, rollback=False):
         require(not src.exists(), "原路径已被占用，已保留两端文件")
     if published:
         if not rollback:
-            return finish(db, job)
+            finish(db, job)
+            return move_subtitles(src, dst)
         rename_unique(dst, src)
     require(matches(src, job), "无法确认原文件身份，已保留现场")
     with db:
@@ -166,7 +202,12 @@ def relocate(vid,action,dest=None,stem=None):
         elif restoring:
             rel=v["rel_path"]
             target=checked(origin,rel,configured=False)
-            target.parent.mkdir(parents=True,exist_ok=True)
+            # Existing library roots may allow file creation but deny mkdir.
+            if not target.parent.is_dir():
+                try:
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                except FileExistsError as exc:
+                    raise HTTPException(409, "还原目录与已有文件同名，请先移走该文件") from exc
             while target.exists():
                 target=target.with_name(Path(v["filename"]).stem[:80]+"_restored_"+uuid.uuid4().hex[:12]+v["ext"])
             rel=target.relative_to(origin["path"]).as_posix()
@@ -199,8 +240,7 @@ def relocate(vid,action,dest=None,stem=None):
                 vid, action, origin["id"], v["trash_rel_path"] if restoring else v["rel_path"],
                 target_root["id"], rel, v["file_identity"], st.st_size, st.st_mtime_ns)).fetchone()
         try:
-            require(matches(src, job), "源文件已改变")
-            rename_unique(src,dst)
+            rename_unique(src, dst, job=job)
             require(matches(dst, job), "目标文件身份冲突")
             finish(db, job)
         except Exception:
@@ -209,6 +249,8 @@ def relocate(vid,action,dest=None,stem=None):
             except (OSError, HTTPException, sqlite3.Error):
                 log.exception("文件操作无法立即回滚，保留恢复记录 %s", vid)
             raise
+        # A sidecar error must never roll back an already committed video.
+        move_subtitles(src, dst)
     return {"rel_path":rel}
 
 
@@ -247,3 +289,129 @@ def trash_summary():
 @router.post("/trash/{vid}/restore")
 def restore(vid:int):
     return relocate(vid,"restore")
+
+
+class Purge(BaseModel):
+    scope: Literal["all", "missing", "root", "single"] = "all"
+    root_id: int | None = None
+    video_id: int | None = None
+    token: str
+    confirm_text: str = ""
+
+
+_preview_key = os.urandom(32)
+
+
+def candidate(db, row):
+    directory = root(db, row["root_id"])
+    rel = row["trash_rel_path"] or ""
+    require(directory["is_available"] and re.fullmatch(r"\.trash/[0-9a-f]{32}\.[a-zA-Z0-9]+", rel),
+            "回收站路径异常或离线")
+    path = checked(directory, rel, trash=True)
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return path, None
+    require(stat.S_ISREG(info.st_mode) and stat_identity(info) == row["file_identity"]
+            and info.st_size == row["size_bytes"] and info.st_mtime == row["mtime"], "文件已变化")
+    return path, info
+
+
+def purge_plan(db, scope, root_id, video_id):
+    if (scope == "single" and video_id is None) or (scope == "root" and root_id is None):
+        raise HTTPException(400, "请选择要清理的范围")
+    items = {}
+    skipped = 0
+    links = Counter()
+    rows = db.execute("""SELECT * FROM videos WHERE status='trashed'
+        AND (? IS NULL OR root_id=?) AND (? IS NULL OR id=?) ORDER BY id""",
+                      (root_id, root_id, video_id, video_id))
+    busy = {v for v, in db.execute("""SELECT vid FROM file_intents UNION SELECT vid FROM moves
+        WHERE phase!='done' UNION SELECT trash_video_id FROM duplicate_cleanup_log WHERE state='pending'""")}
+    for row in rows:
+        try:
+            vid = row["id"]
+            require(vid not in busy, "文件操作未结束")
+            path, info = candidate(db, row)
+            if info and scope == "missing":
+                continue
+            items[vid] = (row, path, info)
+            if info:
+                links[row["file_identity"]] += 1
+        except (HTTPException, OSError, ValueError):
+            skipped += 1
+    batches = {}
+    for bid, snapshot in db.execute("SELECT batch_id,snapshot_json FROM duplicate_undo_records WHERE state='available'"):
+        affected = items.keys() & {v["id"] for v in json.loads(snapshot)["videos"]}
+        if affected:
+            batches[bid] = affected
+    sizes = {r["file_identity"]: s.st_size for r, _, s in items.values()
+             if s and links[r["file_identity"]] == s.st_nlink}
+    stats = dict(missing_count=len(items) - links.total(), file_count=links.total(),
+                 reclaim_bytes=sum(sizes.values()), skipped_count=skipped, affected_undo_batches=len(batches))
+    signature = [(v, str(p), r["file_identity"], s and (s.st_size, s.st_mtime_ns, s.st_nlink))
+                 for v, (r, p, s) in items.items()]
+    payload = json.dumps([scope, root_id, video_id, signature, list(batches), stats]).encode()
+    return items, batches, stats, payload
+
+
+def preview_token(payload, stamp):
+    return str(stamp) + "." + hmac.digest(_preview_key, str(stamp).encode() + payload, "sha256").hex()
+
+
+@router.get("/trash/purge-preview")
+def purge_preview(scope: Literal["all", "missing", "root", "single"] = "all",
+                  root_id: int | None = None, video_id: int | None = None):
+    with disk_lock, database() as db:
+        _, _, stats, payload = purge_plan(db, scope, root_id, video_id)
+        return dict(**stats, token=preview_token(payload, int(time.time())))
+
+
+def execute_purge(body):
+    with disk_lock, database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        items, batches, stats, payload = purge_plan(db, body.scope, body.root_id, body.video_id)
+        stamp = body.token.partition(".")[0]
+        require(stamp.isascii() and stamp.isdigit() and len(stamp) <= 12
+                and 0 <= time.time() - int(stamp) <= 180
+                and hmac.compare_digest(body.token.encode(), preview_token(payload, int(stamp)).encode()),
+                "预览已失效，请重新确认")
+        removed = set()
+        reclaimed = deleted = 0
+        for vid, (row, path, before) in items.items():
+            try:
+                current, info = candidate(db, row)
+                require(current == path and bool(before) == bool(info), "文件状态已变化")
+                if info:
+                    require(body.scope != "missing", "仅清理缺失记录")
+                    os.unlink(path)
+                    deleted += 1
+                    if info.st_nlink == 1:
+                        reclaimed += info.st_size
+            except (HTTPException, OSError):
+                stats["skipped_count"] += 1
+                continue
+            removed.add(vid)
+            db.execute("DELETE FROM plays WHERE vid=?", (vid,))
+            db.execute("DELETE FROM playing WHERE vid=?", (vid,))
+            db.execute("DELETE FROM move_stage_names WHERE token IN (SELECT token FROM moves WHERE vid=?)", (vid,))
+            db.execute("DELETE FROM moves WHERE vid=?", (vid,))
+            db.execute("""UPDATE playlists SET version=version+1,updated_at=? WHERE id IN
+                (SELECT playlist_id FROM playlist_items WHERE video_id=?)""", (now(), vid))
+            db.execute("DELETE FROM videos WHERE id=?", (vid,))
+        expired = [(bid,) for bid, vids in batches.items() if vids & removed]
+        db.executemany("UPDATE duplicate_undo_records SET state='expired' WHERE batch_id=?", expired)
+        return dict(deleted_count=deleted, missing_count=len(removed)-deleted, reclaimed_bytes=reclaimed,
+                    skipped_count=stats["skipped_count"], expired_undo_count=len(expired))
+
+
+@router.post("/trash/purge-missing")
+def purge_missing(body: Purge):
+    return execute_purge(body.model_copy(update={"scope": "missing"}))
+
+
+@router.post("/trash/purge", dependencies=[Depends(require_host)])
+def purge(body: Purge):
+    if body.confirm_text != "永久删除" or body.scope == "missing":
+        raise HTTPException(400, "请输入永久删除并确认清理范围")
+    return execute_purge(body)

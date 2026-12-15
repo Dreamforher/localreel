@@ -1,4 +1,5 @@
 import os
+import stat
 from pathlib import Path
 
 from fastapi import HTTPException
@@ -32,19 +33,28 @@ def component(value: str) -> str:
     return value
 
 
-def checked(root, relative="", *, trash=False, configured=True):
+def reject_link(path):
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return
+    if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        raise HTTPException(400, "路径含链接或目录联接")
+
+
+def checked(root, relative="", *, trash=False, configured=True, staging=False):
     if configured and not root["is_configured"]:
         raise HTTPException(409, "根目录已移除")
     base = Path(root["path"])
+    reject_link(base)
     if not base.is_dir() or base.resolve() != base or identity(base) != root["storage_identity"]:
         raise HTTPException(409, "原目录离线或存储身份已改变")
     target = base
     for index, part in enumerate(relative.split("/") if relative else ()):
-        if not (trash and index == 0 and part == ".trash"):
+        if index or not ((trash and part == ".trash") or (staging and part == ".rasbora-uploads")):
             component(part)
         target /= part
-        if target.is_symlink() or target.is_junction():
-            raise HTTPException(400, "路径含链接或目录联接")
+        reject_link(target)
     if not target.resolve().is_relative_to(base):
         raise HTTPException(400, "超出根目录")
     return target

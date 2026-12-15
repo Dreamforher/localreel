@@ -93,6 +93,11 @@ function open(select, trigger, title) {
   list.popover = 'manual';
   list.setAttribute('role', 'listbox');
   list.setAttribute('aria-label', title);
+  // A non-focusable option otherwise moves focus to the modal dialog on
+  // mousedown. The outside focus handler would remove it before click.
+  list.addEventListener('mousedown', event => {
+    if (event.target.closest('[role=option]')) event.preventDefault();
+  });
   // Nest in the same top-layer owner so interaction doesn't dismiss the filter panel.
   const owner = select.closest('[popover],dialog') || document.body;
   owner.append(list);
@@ -163,7 +168,13 @@ function open(select, trigger, title) {
   listen(document, 'pointerdown', outside);
   listen(document, 'focusin', outside);
   listen(window, 'resize', close);
-  listen(document, 'scroll', e => { if (!list.contains(e.target)) close(); });
+  // Scrolling a nested pane to reveal the trigger can queue a scroll event
+  // that arrives after click. Dismiss only if the anchor actually moved.
+  listen(document, 'scroll', e => {
+    if (list.contains(e.target)) return;
+    const current = trigger.getBoundingClientRect();
+    if (current.left !== r.left || current.top !== r.top) close();
+  });
   listen(owner, 'beforetoggle', e => { if (e.target === owner) close(); });
   listen(document, 'keydown', e => {
     if (e.key !== 'Escape') return;

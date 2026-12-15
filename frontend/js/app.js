@@ -1,8 +1,10 @@
+import './insights.js';
 import { canPatch, indexVideos } from './store.js';
 import { installMenus } from './select-menu.js';
 import { icon } from './icons.js';
 import { currentQuery, overview, drawChips } from './organize.js';
-import './batch.js';
+import { selectLoaded } from './batch.js';
+import { palette } from './palette.js';
 import { playbackActive } from './player.js';
 import './queue.js';
 import { loadPlaylist, syncPlaylists, syncSmart } from './playlists.js';
@@ -11,7 +13,7 @@ import './network.js';
 import { chooseFirstRoot } from './settings.js';
 import { closeInspector } from './inspector.js';
 import { folderMenu, hostPath } from './library-menus.js';
-import { $, api, btn, change, el, emit, safe, state } from './ui.js';
+import { $, api, btn, el, emit, safe, state } from './ui.js';
 
 let page = 1;
 let request = 0;
@@ -27,6 +29,7 @@ let polling = false;
 let pollFailures = 0;
 const expanded = new Set();
 const createdFolders = new Set();
+let showingEmptySelection = false;
 
 document.addEventListener('folder-created', ({ detail: { rid, path } }) => {
   let parent = '';
@@ -45,12 +48,20 @@ function select(root, path, name, view = 'all', currentLayer = false) {
     $('#layer').checked = currentLayer;
     drawChips();
   }
+  const pruneEmpty = showingEmptySelection && (root !== state.root || path !== state.folder);
   state.root = root;
   state.folder = path;
   $('#title').textContent = name;
   setDrawer(false);
-  renderTree();
-  change();
+  // A selected empty folder and its ancestors are visible only until we leave it.
+  if (pruneEmpty) renderTree();
+  $('#layer-label').hidden = !root;
+  for (const item of document.querySelectorAll('#quick button, #tree [data-folder]')) {
+    const active = root ? item.dataset.folder === root + '/' + path : item.dataset.view === view;
+    if (active) item.setAttribute('aria-current', 'true');
+    else item.removeAttribute('aria-current');
+  }
+  safe(list)();
 }
 
 document.addEventListener('select-smart', ({ detail }) => {
@@ -65,6 +76,7 @@ document.addEventListener('select-playlist', ({ detail }) => {
 });
 
 function renderTree() {
+  showingEmptySelection = false;
   const tree = $('#tree');
   const totalCount = state.tree.reduce((n, r) => n + r.count, 0);
   function destination(text, active, action) {
@@ -88,10 +100,13 @@ function renderTree() {
   function branch(node, root, parent) {
     const line = el('div', undefined, 'tree-row');
     const key = root.id + '/' + node.path;
-    const children = node.children.filter(child =>
-      child.count > 0 || createdFolders.has(root.id + '/' + child.path) ||
-      (root.id === state.root && (state.folder === child.path || state.folder.startsWith(child.path + '/')))
-    );
+    const children = node.children.filter(child => {
+      if (child.count > 0 || createdFolders.has(root.id + '/' + child.path)) return true;
+      const selected = root.id === state.root &&
+        (state.folder === child.path || state.folder.startsWith(child.path + '/'));
+      if (selected) showingEmptySelection = true;
+      return selected;
+    });
     let kids, toggle;
     function showChildren(open) {
       toggle.setAttribute('aria-expanded', String(open));
@@ -125,6 +140,13 @@ function renderTree() {
       open, toggleChildren: children.length ? toggleChildren : null, expanded: expanded.has(key),
       closeDrawer: () => setDrawer(false),
     });
+    item.dataset.folder = key;
+    if (toggle) {
+      let mouse = false;
+      item.onpointerdown = e => { mouse = e.pointerType === 'mouse' && e.button === 0; };
+      item.onpointercancel = item.ondragstart = () => { mouse = false; };
+      item.ondblclick = () => { if (mouse) toggleChildren(); };
+    }
     item.title = hostPath(root.basePath || root.name, node.path);
     item.replaceChildren(icon(node === root ? 'drive' : 'folder'), el('span', node.name, 'folder-name'));
     if (!root.is_available) {
@@ -171,23 +193,53 @@ document.addEventListener('video-changed', safe(async ({ detail: { result, chang
   await Promise.all([overview(), syncSmart()]);
 }));
 
+// Keep the previous cards intact for failed requests and snapshot reconciliation.
+let skeletonTimer;
+function delaySkeleton() {
+  const cards = $('#cards');
+  skeletonTimer = setTimeout(() => {
+    const placeholders = el('div', '', 'gallery-skeleton');
+    placeholders.setAttribute('aria-hidden', 'true');
+    for (let i = 0; i < 12; i++) {
+      const card = el('div', '', 'skeleton-card');
+      card.append(el('div', '', 'skeleton-cover'), el('div', '', 'skeleton-info'));
+      placeholders.append(card);
+    }
+    cards.setAttribute('aria-busy', 'true');
+    cards.prepend(placeholders);
+  }, 180);
+}
+
+function clearSkeleton() {
+  if (!skeletonTimer) return;
+  clearTimeout(skeletonTimer);
+  skeletonTimer = null;
+  $('#cards .gallery-skeleton')?.remove();
+  $('#cards').removeAttribute('aria-busy');
+}
+
 async function list(append = false, preserve = false, background = false) {
   const ticket = ++request;
+  // A refresh preserves the current query and its delay, including the initial poll.
+  if (!preserve || state.view === 'playlist') clearSkeleton();
   if (state.view === 'playlist') return loadPlaylist();
   const p = state.query = currentQuery();
   const smart = state.smart && !state.editingSmart;
   const endpoint = smart ? 'smart-playlists/' + state.smart.id + '/videos?seed=' + p.get('seed') : 'videos?' + p;
   const cards = $('#cards');
   const more = $('#more');
-  const pageSize = 48;
+  const size = Number(localStorage.getItem('pageSize'));
+  const pageSize = [24, 48, 96].includes(size) ? size : 48;
   if (append) page++;
   else if (!preserve) page = 1;
   const pages = append ? [page] : Array.from({ length: page }, (_, i) => i + 1);
   more.disabled = true;
+  if (!append && !preserve) delaySkeleton();
 
   try {
     const batches = await Promise.all(pages.map(async n => {
-      const url = endpoint + '&page=' + n + '&page_size=' + pageSize;
+      const sizeKey = smart || !size ? 'page_size' : 'limit';
+      const url = endpoint + '&page=' + n + '&' + sizeKey + '=' + pageSize;
       if (append && state.nextCursor) {
         try {
           return await api(url + '&cursor=' + encodeURIComponent(state.nextCursor));
@@ -200,6 +252,7 @@ async function list(append = false, preserve = false, background = false) {
       return api(url);
     }));
     if (ticket !== request || (background && playbackActive)) return;
+    clearSkeleton();
     state.nextCursor = batches.at(-1).next_cursor;
     const total = batches[0].total;
     page = Math.min(page, Math.max(1, Math.ceil(total / pageSize)));
@@ -246,7 +299,10 @@ async function list(append = false, preserve = false, background = false) {
     page = Math.max(1, Math.ceil(cards.querySelectorAll('article').length / pageSize));
     throw error;
   } finally {
-    if (ticket === request) more.disabled = false;
+    if (ticket === request) {
+      clearSkeleton();
+      more.disabled = false;
+    }
   }
 }
 
@@ -293,8 +349,10 @@ async function renderLibrary(ticket, background) {
   }
   renderTree();
   emit('roots-changed');
-  if (!await list(false, true, background) || ticket !== treeRequest) return;
-  await Promise.all([overview(), syncSmart()]);
+  // A fast navigation may supersede the list, but still needs tags and counts.
+  const [listed] = await Promise.all([list(false, true, background), overview()]);
+  if (!listed || ticket !== treeRequest) return;
+  await syncSmart();
   return true;
 }
 
@@ -397,16 +455,29 @@ $('#home').onclick = () => {
 };
 scrim.onclick = () => setDrawer(false);
 document.addEventListener('keydown', e => {
-  if ($('dialog[open]')) return;
+  if (e.isComposing || e.defaultPrevented || $('dialog[open]')) return;
+  const command = e.ctrlKey || e.metaKey;
+  if (command && e.key.toLowerCase() === 'k') {
+    e.preventDefault();
+    $('[popover=""]:popover-open')?.hidePopover();
+    setDrawer(false);
+    palette();
+    return;
+  }
   if (e.key === 'Escape') {
     if ($('[popover=""]:popover-open')) return;
     if (!scrim.hidden) setDrawer(false);
     else if (!$('#center').hidden) $('#back').click();
+    else if (!$('#selection').hidden) $('#batch').click();
     else closeInspector();
     return;
   }
   if (!scrim.hidden || !$('#center').hidden || e.target.closest('input,textarea,select,[contenteditable]')) return;
-  if (e.key === '/' || ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k')) {
+  if (command && e.key.toLowerCase() === 'a' && $('#cards').offsetWidth && !$(':popover-open:not(#toast)')) {
+    e.preventDefault();
+    selectLoaded();
+  }
+  if (e.key === '/') {
     e.preventDefault();
     $('[popover=""]:popover-open')?.hidePopover();
     $('input[type=search]').focus();
@@ -448,4 +519,7 @@ document.addEventListener('filter', safe(() => {
   return list();
 }));
 installMenus();
-poll();
+delaySkeleton();
+poll().finally(() => {
+  if (!request) clearSkeleton();
+});

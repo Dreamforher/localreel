@@ -31,6 +31,7 @@ def filters(
     q: str = "",
     favorite_only: bool = False,
     tags: TagList = None,
+    any_tags: TagList = None,
     exclude_tags: TagList = None,
     tag_mode: Literal["and", "or"] = "and",
     match_folder: bool = False,
@@ -60,22 +61,29 @@ def filters(
         require("v.folder_rel_path=?", folder)
     elif folder:
         require("(v.folder_rel_path=? OR instr(v.folder_rel_path,?)=1)", folder, folder + "/")
-    tag_sql = "SELECT 1 FROM video_tags vt JOIN tags t ON vt.tid=t.id WHERE vt.vid=v.id AND "
+    tag_sql = "SELECT 1 FROM video_tags vt WHERE vt.vid=v.id AND "
+    descendants = """vt.tid IN (WITH RECURSIVE family(id) AS (
+        SELECT id FROM tags WHERE key=?
+        UNION SELECT tag_id FROM tag_aliases WHERE fold(alias)=?
+        UNION SELECT t.id FROM tags t JOIN family ON t.parent_id=family.id)
+        SELECT id FROM family)"""
     for word in q.casefold().split():
         fields = [
             "instr(fold(v.filename),?)",
             "instr(fold(v.notes),?)",
-            "EXISTS(" + tag_sql + "instr(t.key,?))",
+            "EXISTS(SELECT 1 FROM video_tags JOIN tags ON tid=tags.id WHERE vid=v.id AND instr(tags.key,?))",
+            "EXISTS(SELECT 1 FROM video_tags JOIN tag_aliases ON tid=tag_id WHERE vid=v.id AND instr(fold(alias),?))",
         ]
         if match_folder:
             fields.append("instr(fold(v.folder_rel_path),?)")
         require("(" + " OR ".join(fields) + ")", *([word] * len(fields)))
-    for group, exclude in ((tags, False), (exclude_tags, True)):
+    for group, exclude, either in ((tags, False, tag_mode == "or"), (any_tags, False, True),
+                                   (exclude_tags, True, True)):
         keys = list(dict.fromkeys(tag.strip().casefold() for tag in group or []))
         if keys:
-            tests = ["EXISTS(" + tag_sql + "t.key=?)"] * len(keys)
-            joiner = " OR " if exclude or tag_mode == "or" else " AND "
-            require(("NOT (" if exclude else "(") + joiner.join(tests) + ")", *keys)
+            tests = ["EXISTS(" + tag_sql + descendants + ")"] * len(keys)
+            joiner = " OR " if either else " AND "
+            require(("NOT (" if exclude else "(") + joiner.join(tests) + ")", *(key for key in keys for _ in range(2)))
     if favorite_only:
         require("v.is_favorite=1")
     if online_only:
@@ -134,6 +142,7 @@ def videos(
     selection=Depends(filters),
     page: int = Query(1, ge=1),
     page_size: int = Query(48, ge=1, le=120),
+    limit: int | None = Query(None, ge=1, le=120),
     sort: Sort = "name",
     order: Literal["asc", "desc"] | None = None,
     seed: str = "1",
@@ -141,7 +150,7 @@ def videos(
 ):
     with database() as db:
         db.execute("BEGIN")
-        return video_page(db, selection, page, page_size, sort, order, seed, cursor)
+        return video_page(db, selection, page, limit or page_size, sort, order, seed, cursor)
 
 
 def order_by(db, sort, order, seed):
@@ -251,8 +260,14 @@ class Batch(Delta):
     video_ids: list[Identifier]
 
 
+def alias_owner(db, key):
+    return db.execute("SELECT tag_id FROM tag_aliases WHERE fold(alias)=?", (key,)).fetchone()
+
+
 def tag_id(db, name):
     key = name.casefold()
+    if owner := alias_owner(db, key):
+        return owner[0]
     # Legacy tags.id is an INTEGER PRIMARY KEY without AUTOINCREMENT. Never
     # recycle a merged or deleted id, even if it was the largest rowid.
     db.execute("INSERT OR IGNORE INTO tags(id,name,key) SELECT tag_max+1,?,? FROM change_state", (name, key))
@@ -324,17 +339,69 @@ def batch_meta(body: Batch):
 
 @router.get("/tags")
 def tags(scope: Literal["active", "all"] = "active", sort: Literal["name", "count"] = "name"):
-    sql = """SELECT t.id,t.name,count(vid) AS count FROM tags t LEFT JOIN video_tags ON tid=t.id"""
-    if scope == "active":
-        sql = """SELECT t.name,count(vid) AS count FROM tags t JOIN video_tags ON tid=t.id
-            JOIN videos v ON vid=v.id JOIN roots r ON r.id=v.root_id WHERE v.status='active' AND r.is_configured"""
+    sql = """WITH RECURSIVE links(tid,vid) AS (
+        SELECT tid,vid FROM video_tags JOIN videos v ON vid=v.id JOIN roots r ON r.id=v.root_id
+        WHERE v.status='active' AND r.is_configured
+        UNION SELECT parent_id,vid FROM links JOIN tags ON tags.id=links.tid WHERE parent_id IS NOT NULL)
+        SELECT t.id,t.name,t.parent_id,p.name AS parent_name,count(vid) AS count FROM tags t
+        LEFT JOIN tags p ON p.id=t.parent_id """
+    sql += "JOIN links ON tid=t.id" if scope == "active" else "LEFT JOIN video_tags ON tid=t.id"
+    sql += " GROUP BY t.id ORDER BY " + ("count DESC," if sort == "count" else "") + "t.key"
     with database() as db:
-        return [
-            dict(r)
-            for r in db.execute(
-                sql + " GROUP BY t.id ORDER BY " + ("count DESC," if sort == "count" else "") + "t.key"
-            )
-        ]
+        db.execute("BEGIN")
+        aliases = {}
+        for row in db.execute("SELECT * FROM tag_aliases ORDER BY alias"):
+            aliases.setdefault(row["tag_id"], []).append(dict(id=row["id"], alias=row["alias"]))
+        return [dict(r, aliases=aliases.get(r["id"], [])) for r in db.execute(sql)]
+
+
+class Hierarchy(BaseModel):
+    parent_id: int | None
+
+
+@router.patch("/tags/{tid}/hierarchy")
+def hierarchy(tid: int, body: Hierarchy):
+    with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        one(db, "SELECT id FROM tags WHERE id=?", (tid,))
+        parent = body.parent_id
+        seen = {tid}
+        while parent is not None:
+            if parent in seen:
+                raise HTTPException(400, "父标签不能是自身或子孙标签")
+            seen.add(parent)
+            parent = one(db, "SELECT parent_id FROM tags WHERE id=?", (parent,))["parent_id"]
+        db.execute("UPDATE tags SET parent_id=? WHERE id=?", (body.parent_id, tid))
+    return body
+
+
+class Alias(BaseModel):
+    alias: str
+
+
+@router.post("/tags/{tid}/aliases")
+def add_alias(tid: int, body: Alias):
+    alias = body.alias.strip()
+    if not alias:
+        raise HTTPException(400, "别名不能为空")
+    with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        one(db, "SELECT id FROM tags WHERE id=?", (tid,))
+        key = alias.casefold()
+        if alias_owner(db, key) or db.execute("SELECT 1 FROM tags WHERE key=?", (key,)).fetchone():
+            raise HTTPException(409, "正式名称或别名已存在")
+        aid = db.execute("INSERT INTO tag_aliases(tag_id,alias) VALUES(?,?)", (tid, alias)).lastrowid
+        db.execute("UPDATE change_state SET structural=structural+1")
+        return dict(id=aid, alias=alias)
+
+
+@router.delete("/tags/{tid}/aliases/{aid}")
+def delete_alias(tid: int, aid: int):
+    with database() as db:
+        if not db.execute("DELETE FROM tag_aliases WHERE id=? AND tag_id=?", (aid, tid)).rowcount:
+            raise HTTPException(404, "别名不存在")
+        db.execute("UPDATE change_state SET structural=structural+1")
+    return dict(deleted=aid)
 
 
 class TagName(BaseModel):
@@ -348,7 +415,7 @@ def create_tag(body: TagName):
         raise HTTPException(400, "标签名不能为空")
     with database() as db:
         db.execute("BEGIN IMMEDIATE")
-        if db.execute("SELECT 1 FROM tags WHERE key=?", (name.casefold(),)).fetchone():
+        if alias_owner(db, name.casefold()) or db.execute("SELECT 1 FROM tags WHERE key=?", (name.casefold(),)).fetchone():
             raise HTTPException(409, "标签已存在")
         return {"id": tag_id(db, name), "name": name, "count": 0}
 
@@ -358,6 +425,8 @@ def preview(db, source_id, target_id=None, name=None):
         name = name.strip()
         if not name or target_id is not None:
             raise HTTPException(400, "请输入新名称或选择合并目标")
+        if alias_owner(db, name.casefold()):
+            raise HTTPException(409, "名称已被别名占用")
         existing = db.execute("SELECT id FROM tags WHERE key=?", (name.casefold(),)).fetchone()
         if existing and existing[0] != source_id:
             target_id = existing[0]
@@ -418,15 +487,41 @@ def delete_tag(tid: int, baseline: str):
         return {"deleted": plan["source"], "affected": plan["count"]}
 
 
+def rewrite_tag_rules(db, old, new):
+    for sid, raw in db.execute("SELECT id,filters_json FROM smart_playlists").fetchall():
+        rules = json.loads(raw)
+        changed = False
+        for field, tags in rules.items():
+            if field != "tags" and not field.endswith("_tags"):
+                continue
+            if not any(tag.strip().casefold() == old.casefold() for tag in tags):
+                continue
+            unique = {}
+            for tag in tags:
+                key = tag.strip().casefold()
+                if key in (old.casefold(), new.casefold()):
+                    tag = new
+                unique.setdefault(tag.strip().casefold(), tag)
+            rules[field] = list(unique.values())
+            changed = True
+        if changed:
+            db.execute("""UPDATE smart_playlists SET filters_json=?,version=version+1,updated_at=?
+                          WHERE id=?""", (json.dumps(rules, ensure_ascii=False), now(), sid))
+
+
 def commit_tag(source_id, baseline, **operation):
     with database() as db:
         db.execute("BEGIN IMMEDIATE")
         plan = checked_preview(db, source_id, baseline, **operation)
+        rewrite_tag_rules(db, plan["source"]["name"], plan["target"]["name"] if plan["target"] else plan["name"])
         if plan["target"]:
             db.execute(
                 "INSERT OR IGNORE INTO video_tags SELECT vid,? FROM video_tags WHERE tid=?",
                 (plan["target"]["id"], source_id),
             )
+            db.execute("UPDATE video_markers SET tag_id=?,updated_at=? WHERE tag_id=?",
+                       (plan["target"]["id"], now(), source_id))
+            db.execute("UPDATE tag_aliases SET tag_id=? WHERE tag_id=?", (plan["target"]["id"], source_id))
             db.execute("DELETE FROM tags WHERE id=?", (source_id,))
         else:
             name = plan["name"]
@@ -460,3 +555,55 @@ def _stats(db):
         FROM videos v JOIN roots r ON r.id=v.root_id WHERE status='active' AND is_configured"""
         ).fetchone()
     )
+
+
+@router.get("/stats/insights")
+def insights():
+    active = JOIN + " WHERE v.status='active' AND r.is_configured"
+    progress = "v.last_position_sec>3 AND (coalesce(v.duration_sec,0)<=0 OR v.last_position_sec<v.duration_sec)"
+    with database() as db:
+        db.execute("BEGIN")
+
+        def rows(sql):
+            return [dict(row) for row in db.execute(sql)]
+
+        def candidates(condition, order="v.size_bytes"):
+            return rows("""SELECT v.id,v.filename,r.name root_name,v.rel_path,v.size_bytes,
+                        v.duration_sec,v.last_position_sec,v.rating""" + active +
+                        f" AND {condition} ORDER BY {order} DESC,v.id LIMIT 20")
+
+        overview = rows(f"""SELECT count(*) total_videos,coalesce(sum(size_bytes),0) total_bytes,
+            coalesce(sum(duration_sec),0) total_duration_sec,count(*) FILTER(WHERE play_count>0) watched_count,
+            count(*) FILTER(WHERE play_count>0 AND last_position_sec=0) estimated_completed,
+            count(*) FILTER(WHERE {progress}) in_progress_count,
+            count(*) FILTER(WHERE play_count=0) unwatched_count,coalesce(sum(play_count),0) total_play_count,
+            count(*) FILTER(WHERE is_favorite) favorites_count,
+            count(*) FILTER(WHERE EXISTS(SELECT 1 FROM video_tags WHERE vid=v.id)) tagged_count""" + active)[0]
+        totals = "count(*) count,sum(size_bytes) bytes"
+        return dict(
+            # Playback clears the resume position at or near the end, but seeking
+            # back to the start can also clear it. This is only an estimate.
+            estimated_completed=overview.pop("estimated_completed"),
+            overview=overview,
+            by_root=rows("SELECT r.id root_id,r.name root_name," + totals + active +
+                         " GROUP BY r.id ORDER BY bytes DESC,r.id"),
+            by_format=rows("SELECT lower(ext) format," + totals + active +
+                           " GROUP BY lower(ext) ORDER BY bytes DESC,format"),
+            top_tags=rows("""SELECT t.name,count(*) count FROM video_tags vt JOIN tags t ON t.id=vt.tid
+                         JOIN videos v ON v.id=vt.vid JOIN roots r ON r.id=v.root_id
+                         WHERE v.status='active' AND r.is_configured GROUP BY t.id
+                         ORDER BY count DESC,t.name LIMIT 10"""),
+            large_unwatched=candidates("v.play_count=0"),
+            in_progress=candidates(progress, "v.last_played_at"),
+            low_rated=candidates("v.rating IN (1,2)"),
+        )
+
+
+@router.post("/playback/clear-history")
+def clear_history():
+    with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("DELETE FROM playing")
+        db.execute("DELETE FROM plays")
+        db.execute("UPDATE videos SET play_count=0,last_position_sec=0,last_played_at=NULL")
+    return {"ok": True}

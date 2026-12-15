@@ -1,10 +1,13 @@
+import { faceSettings } from './people.js';
+import { backupPanel } from './transfers.js';
 import { playbackSettings } from './playback-settings.js';
 import { spriteSettings } from './sprites.js';
 import { openDuplicates } from './duplicates.js';
 import { icon } from './icons.js';
 import { $, api, btn, change, dialog, el, emit, field, notify, promptDialog, safe, settingRow } from './ui.js';
 import { chooseFolder } from './folder-picker.js';
-import { isDesktop, pickFolder, getAutostart, setAutostart, onAutostartChanged } from './desktop.js';
+import { nativeMpv } from './player-engine.js';
+import { mpvStatus, closeToTray, isDesktop, pickFolder, getAutostart, setAutostart, onAutostartChanged } from './desktop.js';
 import { preferences } from './preferences.js';
 import { network, passwordPanel } from './network.js';
 import { openTrash, showTrashSummary } from './files.js';
@@ -28,11 +31,15 @@ function scene(id, name, scope = '主机') {
     for (const item of scenes.children) item.removeAttribute('aria-current');
     tab.setAttribute('aria-current', 'true');
     for (const item of panes.children) item.hidden = item !== panel;
+    if (panel === playback && isDesktop) refreshMpv();
+    if (panel === faces) refreshFaces();
     if (panel === security) {
       safe(network)(addresses, true);
       safe(passwordPanel)(password);
     }
     if (panel === maintenance) {
+      loadScan();
+      loadWatcher();
       safe(storage)();
       loadSprites();
     }
@@ -41,7 +48,8 @@ function scene(id, name, scope = '主机') {
   tab.setAttribute('aria-controls', id);
   const badge = el('span', scope, 'scope');
   if (scope === '本机') badge.classList.add('local');
-  tab.prepend(icon({ roots: 'folder', appearance: 'sun', playback: 'play', security: 'shield', maintenance: 'drive' }[id]));
+  tab.prepend(icon({ roots: 'folder', appearance: 'sun', playback: 'play', security: 'shield',
+    faces: 'people', maintenance: 'drive' }[id]));
   tab.append(badge);
   heading.append(badge.cloneNode(true));
   scenes.append(tab);
@@ -61,10 +69,77 @@ const directories = scene('roots', '片库目录');
 const appearance = scene('appearance', '外观与偏好', '本机');
 const playback = scene('playback', '播放与控制', '本机');
 playbackSettings(card(playback, '当前浏览器的播放偏好'));
+let refreshMpv;
+if (isDesktop) {
+  const box = card(playback, '桌面原生 mpv 引擎');
+  const status = el('small');
+  const toggle = el('input', '', 'switch');
+  toggle.type = 'checkbox';
+  toggle.setAttribute('aria-label', '首选原生 mpv 播放');
+  toggle.onchange = () => { nativeMpv.preferred = toggle.checked; };
+  box.append(settingRow('首选原生 mpv 播放', status, toggle));
+  refreshMpv = async () => {
+    toggle.disabled = true;
+    status.textContent = '正在检测 mpv…';
+    const info = await mpvStatus();
+    toggle.disabled = !info.available;
+    toggle.checked = !!info.available && nativeMpv.preferred;
+    status.textContent = info.available ? 'mpv 可用 · 独立窗口播放，进度不会同步回片库。' :
+      '未检测到 mpv。' + (info.hint || '请将 mpv.exe 放入数据目录的 bin 文件夹，或设置 MPV_PATH。');
+  };
+}
 const security = scene('security', '局域网与安全');
+const faces = scene('faces', 'AI 人脸分组');
 const maintenance = scene('maintenance', '任务与存储维护');
 preferences(card(appearance, '当前浏览器的显示设置'));
+function savedSwitch(parent, title, description, request) {
+  const input = el('input', '', 'switch');
+  input.type = 'checkbox';
+  input.disabled = true;
+  input.setAttribute('aria-label', title);
+  parent.append(settingRow(title, description, input));
+  const update = safe(async value => {
+    input.disabled = true;
+    try {
+      input.checked = await request(value);
+    } catch (error) {
+      if (value !== undefined) input.checked = !value;
+      throw error;
+    } finally {
+      input.disabled = false;
+    }
+  });
+  input.onchange = () => update(input.checked);
+  return () => update();
+}
+
+const history = card(maintenance, '启动与播放记录');
+const loadScan = savedSwitch(history, '启动自动扫描', '主机启动后在后台增量扫描所有片库目录。',
+  async value => (await (value === undefined ? api('settings/preferences') :
+    api('settings/preferences', 'PUT', { auto_scan_on_start: value }))).auto_scan_on_start);
+const watchStatus = el('small');
+const loadWatcher = savedSwitch(history, '目录自动监听', '新增/外部改动自动增量入库', async value => {
+  const status = await (value === undefined ? api('watcher/status') :
+    api('watcher/config', 'PUT', { enabled: value }));
+  watchStatus.textContent = status.running
+    ? '监听中 · 每 ' + status.interval_sec + ' 秒检查一次' +
+      (status.last_scan_at ? ' · 最近补扫 ' + new Date(status.last_scan_at).toLocaleString() : '')
+    : '监听已关闭';
+  return status.enabled;
+});
+history.append(watchStatus);
+history.append(settingRow('清除播放记录与断点', '保留收藏、标签、评分、备注和片单。',
+  btn('清除播放记录', async () => {
+    if (!confirm('清除全库播放记录与断点？')) return;
+    if (!confirm('所有影片的播放次数、最近播放时间和断点都将重置，无法撤销。确认清除？')) return;
+    await api('playback/clear-history', 'POST');
+    change();
+    notify('已清除播放记录与断点');
+  })));
 if (isDesktop) {
+  savedSwitch(card(appearance, '窗口行为'), '关闭窗口最小化到托盘',
+    '默认保留后台服务。关闭此项后，关闭窗口将退出映库。',
+    closeToTray)();
   const toggle = el('input', undefined, 'switch');
   toggle.type = 'checkbox';
   toggle.setAttribute('aria-label', '开机自启动');
@@ -90,6 +165,7 @@ if (isDesktop) {
 const addresses = el('div', '', 'addresses');
 card(security, '局域网直连').append(addresses);
 const password = card(security);
+backupPanel(card(maintenance, '数据库备份与恢复'));
 const scans = card(maintenance);
 const progress = el('p');
 const errors = el('small');
@@ -239,7 +315,7 @@ function addRoot() {
     pickFolder().then(selected => {
       if (!selected || !box.open || path.value || add.disabled) return;
       path.value = selected;
-      form.requestSubmit();
+      alias.focus();
     }).catch(error => {
       if (box.open) notify('目录选择失败，请手动输入路径：' + error);
     });
@@ -322,6 +398,11 @@ function setupRoots() {
   return safe(refreshRoots);
 }
 
+const refreshFaces = faceSettings(
+  card(faces, '步骤 1 · 离线环境与模型准备'),
+  card(faces, '步骤 2 · 开启模块与扫描'),
+  card(faces, '步骤 3 · 人物相册与隐私清理')
+);
 const reload = setupRoots();
 document.addEventListener('roots-changed', () => {
   if (center.hidden) return;

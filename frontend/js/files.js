@@ -1,5 +1,5 @@
 import { icon } from './icons.js';
-import { $, api, btn, bytes, change, dialog, el, emit, notify, promptDialog, safe, state } from './ui.js';
+import { $, api, btn, bytes, change, dialog, downloadMovie, el, emit, notify, promptDialog, safe, state } from './ui.js';
 
 const phases = {
   new: '准备复制',
@@ -203,6 +203,7 @@ document.addEventListener('details', ({ detail: { d, v, release, confirmDraft } 
   const group = el('div', '', 'detail-card file-actions');
   d.append(group);
   group.append(
+    btn('下载影片', () => downloadMovie(v.id), '', 'download'),
     btn('改名', actions.rename, '', 'edit'),
     btn('移动', actions.move, '', 'folder'),
     btn('移入回收站', actions.trash, 'btn-danger', 'trash')
@@ -225,7 +226,7 @@ export function showTrashSummary(list, totals, { exactSize = false } = {}) {
     if (exactSize) chip.append('（' + chip.title + '）');
     roots.append(chip);
   }
-  const note = el('small', '按数据库记录汇总，含手动清理后的留档条目。实际释放空间取决于文件是否仍在及硬链接情况。映库不会永久删除磁盘文件。请在主机核验原盘身份，确认无需还原后手动清理对应根目录下的 .trash 文件夹。');
+  const note = el('small', '按数据库记录汇总，含手动清理后的留档条目。实际释放空间取决于文件是否仍在及硬链接情况。清理缺失记录不会永久删除磁盘文件。清空回收站将永久删除文件，相关查重批次将无法撤销。');
   note.prepend(icon('info'));
   list.append(note);
 }
@@ -234,8 +235,38 @@ export async function openTrash() {
   const box = dialog('回收站');
   box.className = 'trash-dialog';
   const summary = el('section');
-  const list = el('section');
-  box.append(summary, list);
+  const list = el('section', '', 'trash-list');
+  async function preview(scope, video_id) {
+    const params = video_id ? { scope, video_id } : { scope };
+    const result = await api('trash/purge-preview?' + new URLSearchParams(params));
+    const missing = scope === 'missing';
+    const action = missing ? '清理缺失记录' : '永久删除';
+    const message = '缺失 ' + result.missing_count + ' 项，删除 ' + result.file_count +
+      ' 个文件，预计释放 ' + bytes(result.reclaim_bytes) + '，跳过 ' + result.skipped_count +
+      ' 项。将使 ' + result.affected_undo_batches + ' 个查重批次失效。';
+    async function execute(confirm_text) {
+      const response = await api('trash/' + (missing ? 'purge-missing' : 'purge'), 'POST',
+        { ...params, token: result.token, confirm_text });
+      notify('已清理 ' + response.missing_count + ' 条记录，删除 ' + response.deleted_count +
+        ' 个文件，释放 ' + bytes(response.reclaimed_bytes) + '，跳过 ' + response.skipped_count + ' 项');
+      change();
+      await draw();
+    }
+    if (missing) {
+      const modal = dialog(action);
+      modal.append(el('p', message), btn('确认清理', async () => {
+        await execute('');
+        modal.close();
+      }));
+    } else {
+      await promptDialog({ title: action, label: message + '操作不可撤销，请输入“永久删除”',
+        action: '确认删除', submit: execute });
+    }
+  }
+  const actions = el('div', '', 'purge-actions');
+  actions.append(btn('清理缺失记录', () => preview('missing')),
+    btn('清空回收站', () => preview('all'), 'btn-danger'));
+  box.append(actions, summary, list);
 
   async function draw() {
     const [rows, totals] = await Promise.all([api('trash'), api('trash/summary')]);
@@ -267,7 +298,9 @@ export async function openTrash() {
           restore.disabled = false;
         }
       }, 'restore', 'restore');
-      row.append(emblem, details, restore);
+      const buttons = el('div', '', 'purge-actions');
+      buttons.append(restore, btn('永久删除', () => preview('single', r.id), 'btn-danger'));
+      row.append(emblem, details, buttons);
       list.append(row);
     }
   }

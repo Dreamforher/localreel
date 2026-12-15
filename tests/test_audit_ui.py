@@ -106,6 +106,7 @@ def test_batch_layout_tag_conflict_and_detail_draft(tmp_path, monkeypatch):
         expect(page.locator("#toast")).to_contain_text("不能同时")
         assert not writes
         button(page, "取消").click()
+        button(page, "退出批量选择").click()
         button(page, "播放 A-1.mp4").click()
         for name in ("4k", "STRASSE"):
             page.get_by_role("combobox", name="添加标签", exact=True).fill(name)

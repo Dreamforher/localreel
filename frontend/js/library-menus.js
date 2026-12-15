@@ -1,4 +1,4 @@
-import { $, api, copyText, el, emit, notify, state, time } from './ui.js';
+import { $, api, copyText, downloadMovie, el, emit, notify, state, time } from './ui.js';
 import { menuItem, showMenu } from './context-menu.js';
 import { selection } from './batch.js';
 import { fileActions, folder } from './files.js';
@@ -42,20 +42,29 @@ function videoMenu(event, card, v) {
   const play = v.last_position_sec > 3
     ? '从 ' + time(v.last_position_sec).padStart(5, '0') + ' 继续播放' : '播放影片';
   const offline = { disabled: !v.is_available };
+  const quick = el('div', '', 'menu-quick');
+  quick.setAttribute('role', 'group');
+  quick.setAttribute('aria-label', '快捷操作');
+  const fileShortcut = { ...offline, quick: true };
+  quick.append(
+    menuItem('play', v.is_available ? play : '播放影片（离线）', () => emit('open', v.id), fileShortcut),
+    menuItem('heart', v.is_favorite ? '取消收藏' : '收藏',
+      () => updateMeta(v.id, { is_favorite: !v.is_favorite }), { quick: true }),
+    menuItem('download', '下载影片', () => downloadMovie(v.id), fileShortcut),
+    menuItem('edit', '改名', files.rename, fileShortcut),
+  );
   showMenu(event, opener, v.filename, [
+    [quick],
     [
-      menuItem('play', v.is_available ? play : '播放影片（离线）', () => emit('open', v.id), offline),
       menuItem('panel', '查看 / 编辑资料', () => inspect(false)),
       menuItem('list', '加入播放列表', () => addToPlaylist(v)),
     ],
     [
-      menuItem('heart', v.is_favorite ? '取消收藏' : '收藏', () => updateMeta(v.id, { is_favorite: !v.is_favorite })),
       ratings(v),
       menuItem('tag', '编辑标签与备注', () => inspect(true)),
       menuItem('check', '加入批量选择', batch.toggle),
     ],
     [
-      menuItem('edit', '改名', files.rename, offline),
       menuItem('folder', '移动到文件夹…', files.move, offline),
       menuItem('copy', '复制完整路径', () => copyText(hostPath(v.root_path, v.rel_path), '复制完整路径')),
     ],

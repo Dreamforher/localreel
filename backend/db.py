@@ -68,9 +68,25 @@ class Connection(sqlite3.Connection):
                 logging.getLogger(__name__).warning("SQLite 写锁等待 %.3f 秒", elapsed)
 
 
+_connection_gate = RLock()
+_open_connections = set()
+
+
+@contextmanager
+def exclusive_database():
+    # Never wait for a connection whose owner might be waiting for disk_lock.
+    with _connection_gate:
+        if _open_connections:
+            raise HTTPException(409, "数据库正在使用，请稍后重试")
+        with database() as conn:
+            yield conn
+
+
 @contextmanager
 def database():
-    conn = sqlite3.connect(data() / "app.db", timeout=20, factory=Connection)
+    with _connection_gate:
+        conn = sqlite3.connect(data() / "app.db", timeout=20, factory=Connection)
+        _open_connections.add(conn)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys=ON")
     conn.create_function("natural_key", 1, natural_key, deterministic=True)
@@ -80,9 +96,11 @@ def database():
             yield conn
     finally:
         conn.close()
+        with _connection_gate:
+            _open_connections.remove(conn)
 
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 10
 
 # Execute statements separately. executescript would implicitly commit a pending transaction.
 BASE_SCHEMA = """
@@ -304,6 +322,23 @@ def migrate_v6(db):
     db.execute("CREATE INDEX undo_recent ON duplicate_undo_records(created_at DESC,batch_id DESC)")
 
 
+def migrate_v7(db):
+    db.execute("""CREATE TABLE uploads(
+        id TEXT PRIMARY KEY, root_id INTEGER REFERENCES roots, folder TEXT NOT NULL,
+        filename TEXT NOT NULL, size_bytes INTEGER NOT NULL, conflict TEXT NOT NULL,
+        offset INTEGER NOT NULL DEFAULT 0, part_identity TEXT NOT NULL,
+        state TEXT DEFAULT 'uploading', rel_path TEXT)""")
+    db.execute("ALTER TABLE duplicate_undo_records RENAME TO old_undo")
+    db.execute("""CREATE TABLE duplicate_undo_records(
+        batch_id INTEGER PRIMARY KEY AUTOINCREMENT, keep_video_id INTEGER NOT NULL,
+        snapshot_json TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'available'
+            CHECK(state IN ('available','undone','expired')), created_at TEXT NOT NULL, undone_at TEXT)""")
+    if db.execute("SELECT 1 FROM old_undo LIMIT 1").fetchone():
+        db.execute("INSERT INTO duplicate_undo_records SELECT * FROM old_undo")
+    db.execute("DROP TABLE old_undo")
+    db.execute("CREATE INDEX undo_recent ON duplicate_undo_records(created_at DESC,batch_id DESC)")
+
+
 _aggregates = {}
 _aggregate_lock = RLock()
 
@@ -316,6 +351,55 @@ def cached_aggregate(db, name, build, *, media=False):
         if name not in _aggregates or _aggregates[name][0] != key:
             _aggregates[name] = (key, build(db))
         return _aggregates[name][1]
+
+
+def migrate_v8(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS video_markers(
+        id INTEGER PRIMARY KEY,
+        video_id INTEGER NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
+        start_sec REAL NOT NULL CHECK(start_sec>=0),
+        end_sec REAL CHECK(end_sec>start_sec),
+        title TEXT NOT NULL CHECK(trim(title)!=''),
+        note TEXT NOT NULL DEFAULT '',
+        tag_id INTEGER REFERENCES tags(id) ON DELETE SET NULL,
+        created_at TEXT NOT NULL, updated_at TEXT NOT NULL)""")
+    db.execute("CREATE INDEX IF NOT EXISTS markers_by_video ON video_markers(video_id,start_sec)")
+
+
+def migrate_v9(db):
+    if "parent_id" not in {r[1] for r in db.execute("PRAGMA table_info(tags)")}:
+        db.execute("ALTER TABLE tags ADD COLUMN parent_id INTEGER REFERENCES tags(id) ON DELETE SET NULL")
+    db.execute("CREATE INDEX IF NOT EXISTS tag_children ON tags(parent_id)")
+    db.execute("""CREATE TABLE IF NOT EXISTS tag_aliases(
+        id INTEGER PRIMARY KEY, tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+        alias TEXT NOT NULL UNIQUE COLLATE NOCASE)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS duplicate_ignores(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        video_a INTEGER NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
+        video_b INTEGER NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL, reason TEXT NOT NULL, created_at TEXT NOT NULL,
+        CHECK(video_a < video_b), UNIQUE(video_a,video_b,kind))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS rename_batches(
+        id INTEGER PRIMARY KEY AUTOINCREMENT, snapshot TEXT NOT NULL,
+        created_at TEXT NOT NULL, undone_at TEXT)""")
+
+
+def migrate_v10(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS face_runs(
+        video_id INTEGER PRIMARY KEY REFERENCES videos(id) ON DELETE CASCADE,
+        source_sig TEXT NOT NULL, model_version TEXT NOT NULL, status TEXT NOT NULL,
+        face_count INTEGER NOT NULL DEFAULT 0, error TEXT, updated_at TEXT NOT NULL)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS people(
+        id INTEGER PRIMARY KEY, name TEXT NOT NULL DEFAULT '', cover_face_id INTEGER,
+        hidden INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS faces(
+        id INTEGER PRIMARY KEY, video_id INTEGER NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
+        person_id INTEGER REFERENCES people(id) ON DELETE SET NULL, timestamp_sec REAL NOT NULL,
+        box_json TEXT NOT NULL, quality REAL NOT NULL DEFAULT 0, embedding BLOB NOT NULL,
+        thumb_rel TEXT NOT NULL DEFAULT '', excluded INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL, manual INTEGER NOT NULL DEFAULT 0)""")
+    db.execute("CREATE INDEX IF NOT EXISTS faces_video ON faces(video_id)")
+    db.execute("CREATE INDEX IF NOT EXISTS faces_person ON faces(person_id)")
 
 
 def initialize():
@@ -339,6 +423,14 @@ def initialize():
         migrate_library_v5(db)
         if version < 6:
             migrate_v6(db)
+        if version < 7:
+            migrate_v7(db)
+        if version < 8:
+            migrate_v8(db)
+        if version < 9:
+            migrate_v9(db)
+        if version < 10:
+            migrate_v10(db)
         db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
     with _aggregate_lock:
         _aggregates.clear()

@@ -249,10 +249,20 @@ def test_drop_expand_rejections_draft_and_move(tmp_path, monkeypatch):
 def test_trash_summary_restore_and_empty_state(tmp_path, monkeypatch):
     with browser_library(tmp_path, monkeypatch) as (page, api):
         vid = page.locator("article").first.get_attribute("data-id")
+        other = page.locator("article").last.get_attribute("data-id")
+        api.delete(f"/api/videos/{other}").raise_for_status()
         api.delete(f"/api/videos/{vid}").raise_for_status()
         external = offline_page(page, api)
         page.locator("#trash").click()
         box = page.locator(".trash-dialog")
+        expect(box.locator(".trash-item")).to_have_count(2)
+        assert box.evaluate("""box => {
+            const blocks = [...box.querySelectorAll(':scope > .purge-actions, .trash-summary, .trash-item')]
+                .map(node => node.getBoundingClientRect());
+            return blocks.length === 4 && blocks.slice(1).every((node,i) =>
+                node.top - blocks[i].bottom >= 14 && node.top - blocks[i].bottom <= 16);
+        }""")
+        box.locator(".trash-item").filter(has_text="B.mp4").locator(".restore").click()
         expect(box.locator(".trash-summary strong")).to_contain_text("共 1 项")
         expect(box.locator(".trash-roots code")).to_have_text(str(tmp_path / "films"))
         expect(box.locator(".trash-summary small")).to_contain_text("不会永久删除磁盘文件")

@@ -186,6 +186,7 @@ def scan_once(rid, stop=None, manual=None):
         dirs, files, summary["skipped"], summary["samples"] = (
             collect(base, stop, manual) if stop else collect(base)
         )
+        verified = verify_copies(r, before[4], files, stop)
         if not still_current(base, dirs, files, before[-1], stop):
             return False
     except (OSError, HTTPException) as exc:
@@ -200,7 +201,7 @@ def scan_once(rid, stop=None, manual=None):
         except (OSError, HTTPException) as exc:
             error = str(exc) or type(exc).__name__
         if not error:
-            publish(db, rid, before[-1], dirs, files, summary)
+            publish(db, rid, before[-1], dirs, files, summary, verified)
         finish_scan(db, r, summary, error)
     if not error:
         pending_changed.set()
@@ -213,7 +214,39 @@ def synchronize(rid, stop=None, manual=None):
     return scan_once(rid, stop, manual) or scan_once(rid, stop, manual)
 
 
-def publish(db, rid, frozen, dirs, files, summary):
+def verify_copies(directory, previous, files, stop):
+    # Sample only possible copies, outside the writer transaction and disk lock.
+    from .duplicates import ALGORITHM, hash_file
+
+    active = {row["rel_path"].casefold(): row for row in previous if row["status"] == "active"}
+    missing = defaultdict(list)
+    for key, row in active.items():
+        if key not in files:
+            missing[key.rpartition("/")[2], row["size_bytes"]].append(row)
+    verified = set()
+    if not missing:
+        return verified
+    with database() as db:
+        for key, entry in files.items():
+            candidates = missing.get((entry[2].casefold(), entry[5]), ())
+            if key in active or len(candidates) != 1 or candidates[0]["file_identity"] == entry[4]:
+                continue
+            old = candidates[0]
+            cached = db.execute("""SELECT partial_sha256 FROM video_hashes WHERE video_id=?
+                AND algo_version=? AND file_identity=? AND source_size=?""",
+                (old["id"], ALGORITHM, old["file_identity"], entry[5])).fetchone()
+            if cached and cached[0]:
+                try:
+                    with checked(directory, entry[0]).open("rb") as stream:
+                        digest = hash_file(stream, entry[5], True, lambda: check_stop(stop))
+                    if digest == cached[0]:
+                        verified.add((old["id"], key))
+                except (OSError, HTTPException):
+                    continue
+    return verified
+
+
+def publish(db, rid, frozen, dirs, files, summary, verified):
     for key in frozen:
         if files.pop(key, None):
             summary["skipped"] += 1
@@ -246,7 +279,9 @@ def publish(db, rid, frozen, dirs, files, summary):
         if key not in existing:
             new[entry[2].casefold(), entry[5]].append(key)
     for signature, candidates in old.items():
-        if len(candidates) == 1 and len(new[signature]) == 1:
+        if (len(candidates) == 1 and len(new[signature]) == 1 and
+                (candidates[0]["file_identity"] == files[new[signature][0]][4] or
+                 (candidates[0]["id"], new[signature][0]) in verified)):
             summary["moved"] += 1
             existing[new[signature][0]] = candidates[0]
         else:

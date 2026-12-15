@@ -1,4 +1,19 @@
-// Media boundary for a future MpvDesktopEngine. The UI owns the queue, session
+import { mpvPlay, mpvStatus } from './desktop.js';
+
+// External playback has no event stream. Keep the session clock in the web player.
+export const nativeMpv = {
+  capabilities: Object.freeze({ audioTracks: true, embeddedSubtitles: true, exactFrameStep: true, pip: false }),
+  get preferred() { return localStorage.getItem('preferMpv') === 'true'; },
+  set preferred(value) { localStorage.setItem('preferMpv', String(value)); },
+  async launch(video, start, rate) {
+    const status = await mpvStatus();
+    if (!status.available) throw Error(status.hint || '请先安装 mpv 并设置 MPV_PATH。');
+    const path = video.path || [video.root_path, video.rel_path].join('/');
+    await mpvPlay({ path, start_sec: start, rate, title: video.filename });
+  },
+};
+
+// The UI owns the queue, session
 // clock and progress POSTs. An engine exposes playback state and media events.
 const factories = new Map([['html-video', createHtmlVideoEngine]]);
 let defaultKind = 'html-video';

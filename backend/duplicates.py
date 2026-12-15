@@ -1,4 +1,5 @@
 """Manual duplicate scans. Only a reviewed, still-current match can be resolved."""
+from itertools import combinations
 import hashlib
 import json
 import logging
@@ -150,7 +151,8 @@ class Match:
 
         def priority(v):
             if self.kind == "visual":
-                return (v["width"] or 0) * (v["height"] or 0), v["bitrate"] or 0, v["size"]
+                return (str(v["root_id"]) == preferred, (v["width"] or 0) * (v["height"] or 0),
+                        v["bitrate"] or 0, v["size"])
             return (str(v["root_id"]) == preferred, v["favorite"], v["rating"] or 0,
                     len(v["tags"]), bool(v["notes"]), v["play_count"])
 
@@ -330,13 +332,20 @@ class Scanner:
                 self.status.update(stage=stage, running=False, error=error, updated_at=now(),
                                    **totals(matches, body.cross_root_only))
 
-    def results(self, cross, preferred, page=1, page_size=None):
+    def results(self, cross, preferred, page=1, page_size=None, include_ignored=False):
         with self.lock:
             status, matches = self.status.copy(), self.matches
         if cross is None:
             cross = status["cross_root_only"]
         if cross:
             matches = [m for m in matches if m.crosses()]
+        if matches and not include_ignored:
+            with database() as db:
+                ignored = set(map(tuple, db.execute("SELECT video_a,video_b,kind FROM duplicate_ignores")))
+            if ignored:
+                matches = [m for m in matches if not all(
+                    (a, b, "any") in ignored or (a, b, m.kind) in ignored
+                    for a, b in combinations(sorted(s.vid for s in m.sources), 2))]
         total = len(matches)
         if page_size:
             matches = matches[(page - 1) * page_size:page * page_size]
@@ -407,8 +416,48 @@ def cancel(request: Request):
 
 @router.get("/results")
 def results(request: Request, cross_root_only: bool | None = None, preferred_root_id: int | None = None,
-            page: int = Query(1, ge=1), page_size: int | None = Query(None, ge=1, le=200)):
-    return request.app.state.duplicates.results(cross_root_only, preferred_root_id, page, page_size)
+            include_ignored: bool = False, page: int = Query(1, ge=1), page_size: int | None = Query(None, ge=1, le=200)):
+    return request.app.state.duplicates.results(cross_root_only, preferred_root_id, page, page_size, include_ignored)
+
+
+class Ignore(BaseModel):
+    video_ids: list[int] = Field(min_length=2, max_length=500)
+    kind: Literal["exact", "visual", "any"] = "any"
+    reason: Literal["not_duplicate", "different_version"] = "not_duplicate"
+
+
+@router.post("/ignore")
+def ignore(body: Ignore):
+    ids = sorted(set(body.video_ids))
+    if len(ids) < 2:
+        raise HTTPException(400, "至少选择两部不同影片")
+    with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        for vid in ids:
+            library.active_video(db, vid)
+        stamp = now()
+        db.executemany("""INSERT INTO duplicate_ignores(video_a,video_b,kind,reason,created_at)
+            VALUES(?,?,?,?,?) ON CONFLICT(video_a,video_b,kind) DO UPDATE SET
+            reason=excluded.reason,created_at=excluded.created_at""",
+            ((a, b, body.kind, body.reason, stamp) for a, b in combinations(ids, 2)))
+    return dict(ignored_count=len(ids) * (len(ids) - 1) // 2)
+
+
+@router.get("/ignores")
+def ignores():
+    with database() as db:
+        return [dict(r) for r in db.execute("""SELECT i.*,a.filename AS name_a,b.filename AS name_b,
+            ra.path || '/' || a.rel_path AS path_a,rb.path || '/' || b.rel_path AS path_b
+            FROM duplicate_ignores i JOIN videos a ON a.id=i.video_a JOIN videos b ON b.id=i.video_b
+            JOIN roots ra ON ra.id=a.root_id JOIN roots rb ON rb.id=b.root_id ORDER BY i.id DESC""")]
+
+
+@router.delete("/ignores/{ignore_id}")
+def unignore(ignore_id: int):
+    with database() as db:
+        if not db.execute("DELETE FROM duplicate_ignores WHERE id=?", (ignore_id,)).rowcount:
+            raise HTTPException(404, "忽略记录不存在")
+    return dict(deleted=ignore_id)
 
 
 def baseline(db, row):
@@ -624,7 +673,7 @@ def history():
 
 def check_undo(db, batch_id, snapshot, *, reserved=False):
     record = db.execute("SELECT state FROM duplicate_undo_records WHERE batch_id=?", (batch_id,)).fetchone()
-    require(record and record[0] == "available", "该批次已经撤销，请刷新清理记录")
+    require(record and record[0] == "available", "该批次已经撤销或失效，请刷新清理记录")
     directories = {}
     paths = {}
     for index, item in enumerate(snapshot["videos"]):
@@ -737,7 +786,7 @@ def undo(batch_id: int, request: Request):
         row = db.execute("SELECT * FROM duplicate_undo_records WHERE batch_id=?", (batch_id,)).fetchone()
         if not row:
             raise HTTPException(404, "清理批次不存在")
-        require(row["state"] == "available", "该批次已经撤销")
+        require(row["state"] == "available", "该批次已经撤销或失效")
         snapshot = json.loads(row["snapshot_json"])
         roots = {v["root_id"] for v in snapshot["videos"]}
         with scanner.scheduler.claim(RECOVERY, *roots), disk_lock:

@@ -77,7 +77,16 @@ def test_cinema_width_restores_editor_without_reloading_video(tmp_path, monkeypa
             button(page, "播放 A-1.mp4").click()
             expect(panel).to_be_visible()
             expect(panel.locator(".detail-card")).to_have_count(4)
+            expect(panel.locator(".detail-card > h3")).to_have_text(["媒体规格", "收藏与评分", "标签与备注", "文件操作"])
+            assert panel.locator(".detail-card").evaluate_all("""cards => cards.every((card, i) => {
+                const style = getComputedStyle(card);
+                return style.backgroundColor === 'rgba(0, 0, 0, 0)' && style.boxShadow === 'none' &&
+                  (!i || (style.borderTopWidth === '1px' && style.paddingTop === '18px'));
+            })""")
             expect(panel.locator(".spec-chips span")).to_have_count(5)
+            expect(panel).to_have_css("scrollbar-gutter", "stable")
+            expect(panel.locator(".spec-chips span").first).to_have_css("font-variant-numeric", "tabular-nums")
+            assert panel.evaluate("p => p.scrollWidth <= p.clientWidth")
             expect(screen).to_have_css("background-color", "rgb(7, 9, 13)")
             expect(movie).to_have_css("box-shadow", "none")
             expect(movie).to_have_css("border-radius", "6px")
@@ -85,6 +94,7 @@ def test_cinema_width_restores_editor_without_reloading_video(tmp_path, monkeypa
             movie.evaluate("v => {v.pause(); window.playingNode = v; window.position = v.currentTime;}")
             notes = panel.get_by_label("备注", exact=True)
             notes.fill(theme)
+            expect(panel.locator(".draft-status")).to_have_text("有未保存的修改")
             check_surface(page, "dialog.player")
             original = screen.bounding_box()
             button(player, "影院宽屏").click()

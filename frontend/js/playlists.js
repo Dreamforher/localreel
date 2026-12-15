@@ -191,6 +191,10 @@ document.addEventListener('details', ({ detail: { d, v } }) => {
   else d.append(action);
 });
 
+document.addEventListener('change', safe(event => {
+  if (active && event.target.matches('#conceal,[data-pref=conceal]')) return loadPlaylist();
+}));
+
 export async function loadPlaylist() {
   const ticket = ++detailRequest;
   let list;
@@ -260,11 +264,22 @@ export async function loadPlaylist() {
     const title = btn('', () => playPlaylist(ids, i), 'playlist-title');
     title.title = v.root_name + ' / ' + v.rel_path;
     title.disabled = !v.is_available;
-    const info = el('span');
+    const info = el('span', '', 'playlist-info');
     info.append(el('strong', v.filename), el('small', [
       labels[v.status], v.root_name, v.duration_sec && time(v.duration_sec),
     ].filter(Boolean).join(' · ')));
-    title.append(icon('play'), info);
+    const cover = el('span', '', 'playlist-cover');
+    cover.append(icon('play'));
+    if (v.thumb_status === 'ready' && !$('#conceal').checked) {
+      const img = el('img');
+      img.alt = '';
+      img.loading = 'lazy';
+      img.draggable = false;
+      img.onerror = () => img.remove();
+      img.src = '/api/videos/' + v.id + '/thumb?v=' + v.cover_version;
+      cover.append(img);
+    }
+    title.append(cover, info);
     function arrow(label, glyph, dir) {
       const b = btn('', () => move(i, i + dir, label), '', glyph);
       b.title = label;

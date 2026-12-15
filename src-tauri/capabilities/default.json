@@ -2,7 +2,17 @@
   "identifier": "main-desktop",
   "description": "Native controls for the local Rasbora window",
   "windows": ["main"],
-  "remote": { "urls": ["http://127.0.0.1:8000/*", "http://localhost:8000/*"] },
+  "remote": { "urls": ["http://127.0.0.1:*/*", "http://localhost:*/*"] },
   "local": false,
-  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten", "desktop-controls"]
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "desktop-controls",
+    "native-mpv",
+    "core:window:allow-start-dragging",
+    "core:window:allow-minimize",
+    "core:window:allow-toggle-maximize",
+    "core:window:allow-close",
+    "core:window:allow-is-maximized"
+  ]
 }
