@@ -874,3 +874,21 @@ article:has(.pick:checked) {
 .face-card img { width: 80px; height: 80px; border-radius: 50%; background: var(--control-subtle); }
 .face-card input[type=checkbox] { position: absolute; left: .5rem; top: .5rem; width: 18px; height: 18px; }
 .face-card small { color: var(--label-2); }
+.people-album .people-grid .face-card { grid-template-columns: minmax(0, 1fr) var(--hit); }
+.face-card > button:first-child { grid-column: 1 / -1; }
+.people-grid .face-card .person-star {
+  padding: 0;
+  border-top: 1px solid var(--separator);
+  border-radius: 0 0 var(--radius-md) 0;
+}
+.person-star { color: var(--label-2); }
+.person-star[aria-pressed=true] { color: var(--accent-text); }
+.person-star[aria-pressed=true] .icon { fill: currentColor; }
+.people-tags { overflow-wrap: anywhere; }
+.people-tags > input { width: 100%; margin-block: .75rem; }
+.people-tags > label { display: flex; gap: .5rem; align-items: center; min-height: var(--hit); }
+.people-tags button[aria-pressed=true] {
+  background: var(--accent-tint);
+  color: var(--accent-text);
+  border-color: currentColor;
+}

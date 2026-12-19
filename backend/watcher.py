@@ -1,14 +1,12 @@
 """Debounced, root-local media snapshots. Only Scans publishes index changes."""
 import logging
-import os
-from pathlib import Path
 from threading import Event, RLock, Thread
 from time import monotonic
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field, StrictBool
 
-from . import auth
+from . import auth, ignore
 from .catalog import SYSTEM_DIRS
 from .db import database, now
 from .paths import checked, SCANNABLE_MEDIA_EXTS, stat_identity
@@ -21,10 +19,6 @@ class Config(BaseModel):
     enabled: StrictBool
     interval_sec: float | None = Field(None, ge=.05, le=3600)
     debounce_sec: float | None = Field(None, ge=.05, le=3600)
-
-
-def fail(error):
-    raise error
 
 
 class Watcher:
@@ -55,18 +49,19 @@ class Watcher:
     def snapshot(self, root):
         base = checked(root)
         files = {}
-        for folder, dirs, names in os.walk(base, onerror=fail):
+        for directory, dirs, names, rules in ignore.walk(base):
             if self.stop.is_set() or self.wake.is_set():
                 return None
-            directory = Path(folder)
             dirs[:] = [d for d in dirs if not d.startswith(".") and d.casefold() not in SYSTEM_DIRS
-                       and not (directory / d).is_junction() and not (directory / d).is_symlink()]
+                       and not (directory / d).is_junction() and not (directory / d).is_symlink()
+                       and not ignore.ignored(directory / d, rules, directory=True)]
             for i, name in enumerate(names):
                 if i % 128 == 0 and (self.stop.is_set() or self.wake.is_set()
                                      or self.scans.scheduler.busy(LOW, root["id"])):
                     return None
                 path = directory / name
-                if name.startswith(".") or path.suffix.lower() not in SCANNABLE_MEDIA_EXTS or path.is_symlink():
+                if (name.startswith(".") or path.suffix.lower() not in SCANNABLE_MEDIA_EXTS
+                        or path.is_symlink() or ignore.ignored(path, rules)):
                     continue
                 st = path.stat()
                 files[path.relative_to(base).as_posix()] = (stat_identity(st), st.st_size, st.st_mtime)

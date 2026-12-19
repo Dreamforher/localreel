@@ -7,7 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import quote
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, model_validator
 
@@ -16,6 +16,8 @@ from .db import data, database, now, one, root
 from .paths import MEDIA, component, reject_link
 
 router = APIRouter(prefix="/api")
+JOIN = """ FROM video_markers m JOIN videos v ON v.id=m.video_id
+    JOIN roots r ON r.id=v.root_id LEFT JOIN tags t ON t.id=m.tag_id """
 SELECT = """SELECT m.*,t.name tag_name FROM video_markers m LEFT JOIN tags t ON t.id=m.tag_id """
 ORDER = " ORDER BY m.start_sec,m.id"
 NOTE = "无损流复制导出，起止点自动对齐最近关键帧"
@@ -76,13 +78,31 @@ def video_markers(vid: int):
 
 
 @router.get("/markers")
-def search(q: str = "", tag: str = ""):
+def search(q: str = "", tag: str = "", has_clip: bool = False,
+           page: int | None = Query(None, ge=1, le=2**31 - 1),
+           page_size: int | None = Query(None, ge=1, le=120)):
+    where = "WHERE v.status='active' AND r.is_configured"
+    args = []
+    if has_clip:
+        where += " AND m.end_sec IS NOT NULL"
+    if tag.strip():
+        where += " AND m.tag_id IN " + library.TAG_FAMILY
+        args.extend([tag.strip().casefold()] * 2)
+    if q.strip():
+        where += " AND (instr(fold(m.title),?) OR instr(fold(m.note),?) OR instr(fold(v.filename),?))"
+        args.extend([q.strip().casefold()] * 3)
     with database() as db:
-        return list(map(dict, db.execute("""SELECT m.*,t.name tag_name,v.filename FROM video_markers m
-            JOIN videos v ON v.id=m.video_id JOIN roots r ON r.id=v.root_id LEFT JOIN tags t ON t.id=m.tag_id
-            WHERE v.status='active' AND r.is_configured AND (:tag='' OR t.key=:tag)
-            AND (instr(fold(m.title),:q) OR instr(fold(m.note),:q) OR instr(fold(v.filename),:q))""" + ORDER,
-                                         dict(q=q.strip().casefold(), tag=tag.strip().casefold()))))
+        columns = """SELECT m.*,t.name tag_name,v.filename,v.duration_sec,v.cover_version,
+            v.thumb_status,r.is_available,r.name root_name"""
+        sql = columns + JOIN + where + ORDER
+        # Preserve the array response for existing unpaged clients.
+        if page is None and page_size is None:
+            return list(map(dict, db.execute(sql, args)))
+        page, page_size = page or 1, page_size or 48
+        db.execute("BEGIN")
+        total = db.execute("SELECT count(*)" + JOIN + where, args).fetchone()[0]
+        rows = db.execute(sql + " LIMIT ? OFFSET ?", [*args, page_size, (page - 1) * page_size])
+        return dict(total=total, page=page, page_size=page_size, items=list(map(dict, rows)))
 
 
 @router.post("/videos/{vid}/markers", status_code=201)

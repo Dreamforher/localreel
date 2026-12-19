@@ -7,7 +7,9 @@ import { selectLoaded } from './batch.js';
 import { palette } from './palette.js';
 import { playbackActive } from './player.js';
 import './queue.js';
-import { loadPlaylist, syncPlaylists, syncSmart } from './playlists.js';
+import { loadPlaylist, startupPlaylist, syncPlaylists, syncSmart } from './playlists.js';
+import { defaultView } from './preferences.js';
+import { loadMarkers } from './markers-wall.js';
 import { folderDropTarget } from './sidebar.js';
 import './network.js';
 import { chooseFirstRoot } from './settings.js';
@@ -56,13 +58,20 @@ function select(root, path, name, view = 'all', currentLayer = false) {
   // A selected empty folder and its ancestors are visible only until we leave it.
   if (pruneEmpty) renderTree();
   $('#layer-label').hidden = !root;
-  for (const item of document.querySelectorAll('#quick button, #tree [data-folder]')) {
+  for (const item of document.querySelectorAll('#quick button, #markers, #tree [data-folder]')) {
     const active = root ? item.dataset.folder === root + '/' + path : item.dataset.view === view;
     if (active) item.setAttribute('aria-current', 'true');
     else item.removeAttribute('aria-current');
   }
   safe(list)();
 }
+
+$('#markers').onclick = () => {
+  if (!closeInspector()) return;
+  if (!$('#selection').hidden) $('#batch').click();
+  select(null, '', '片段与书签', 'markers');
+  window.scrollTo(0, 0);
+};
 
 document.addEventListener('select-smart', ({ detail }) => {
   state.smart = detail;
@@ -77,6 +86,7 @@ document.addEventListener('select-playlist', ({ detail }) => {
 
 function renderTree() {
   showingEmptySelection = false;
+  if (state.view !== 'markers') $('#markers').removeAttribute('aria-current');
   const tree = $('#tree');
   const totalCount = state.tree.reduce((n, r) => n + r.count, 0);
   function destination(text, active, action) {
@@ -86,9 +96,7 @@ function renderTree() {
     return item;
   }
   $('#layer-label').hidden = !state.root;
-  $('#quick').replaceChildren(...Object.entries({
-    all: '全部影片', resume: '继续观看', recent: '最近播放', favorites: '我的收藏',
-  }).map(([view, name]) => {
+  $('#quick').replaceChildren(...Object.entries(quickViews).map(([view, name]) => {
     const item = destination(view === 'all' ? name + ' · ' + totalCount : name,
       !state.root && state.view === view, () => select(null, '', name, view));
     item.dataset.view = view;
@@ -223,6 +231,7 @@ async function list(append = false, preserve = false, background = false) {
   // A refresh preserves the current query and its delay, including the initial poll.
   if (!preserve || state.view === 'playlist') clearSkeleton();
   if (state.view === 'playlist') return loadPlaylist();
+  if (state.view === 'markers') return loadMarkers(false, preserve);
   const p = state.query = currentQuery();
   const smart = state.smart && !state.editingSmart;
   const endpoint = smart ? 'smart-playlists/' + state.smart.id + '/videos?seed=' + p.get('seed') : 'videos?' + p;
@@ -326,6 +335,17 @@ async function refresh(polled) {
   }
 }
 
+const quickViews = { all: '全部影片', resume: '继续观看', recent: '最近播放', favorites: '我的收藏' };
+
+function restoreStartup() {
+  const key = defaultView();
+  const smart = startupPlaylist();
+  if (smart) state.smart = smart;
+  else if (!['recent', 'favorites'].includes(key)) return;
+  emit('directory', smart ? 'smart' : key);
+  $('#title').textContent = smart?.name || quickViews[key];
+}
+
 async function renderLibrary(ticket, background) {
   // Tree paths are relative, even on root nodes. Resolve host paths for the tooltips.
   const [roots, records] = await Promise.all([api('folders/tree'), api('roots')]);
@@ -333,6 +353,7 @@ async function renderLibrary(ticket, background) {
   const paths = new Map(records.map(r => [r.id, r.path]));
   for (const root of roots) root.basePath = paths.get(root.id);
   state.tree = roots;
+  if (!request) restoreStartup();
   let current = roots.find(r => r.id === state.root);
   if (state.folder) {
     for (const part of state.folder.split('/')) current = current?.children.find(n => n.name === part);
@@ -511,7 +532,7 @@ $('#more').onclick = safe(() => list(true));
 
 document.addEventListener('refresh', safe(() => refresh()));
 document.addEventListener('filter', safe(() => {
-  if (state.view === 'playlist') {
+  if (state.view === 'playlist' || state.view === 'markers') {
     emit('directory', 'all');
     $('#title').textContent = '全部影片';
   }

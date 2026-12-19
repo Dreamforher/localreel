@@ -1,4 +1,5 @@
 from contextlib import ExitStack, asynccontextmanager
+import logging
 from threading import Thread
 
 from fastapi import FastAPI
@@ -7,7 +8,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, StrictBool
 
 from .db import BASE, database, host_lock, initialize
-from . import faces, watcher, batch_rename, catalog, library, playback, media, files, scheduler
+from . import faces, watcher, batch_rename, catalog, library, playback, media, files, scheduler, tasks
 from .moves import Recovery, router as moves_router
 from . import markers, backup, uploads, auth, network, playlists, smart_playlists, sprites, duplicates
 
@@ -15,8 +16,9 @@ from . import markers, backup, uploads, auth, network, playlists, smart_playlist
 @asynccontextmanager
 async def lifespan(app):
     workers = []
-    with ExitStack() as host:
+    with ExitStack() as host, tasks.capture_logs() as logs:
         host.enter_context(host_lock())
+        app.state.logs = logs
         initialize()
         files.recover()
         duplicates.recover()
@@ -35,9 +37,11 @@ async def lifespan(app):
             app.state.sprites = register(sprites.SpriteWorker(worker))
             app.state.duplicates = register(duplicates.Scanner(app.state.sprites))
             app.state.faces = register(faces.Scanner(budget))
+            app.state.face_setup = register(faces.FaceSetup())
             if preferences()["auto_scan_on_start"]:
                 for r in catalog.roots():
                     scans.add(r["id"], automatic=True)
+            logging.getLogger(__name__).info("主机后台服务已启动")
             yield
         finally:
             pending = scheduler.shutdown(workers)
@@ -80,6 +84,7 @@ app.include_router(markers.router)
 app.include_router(uploads.router)
 app.include_router(network.router)
 app.include_router(catalog.router)
+app.include_router(tasks.router)
 app.include_router(library.router)
 app.include_router(playlists.router)
 app.include_router(smart_playlists.router)

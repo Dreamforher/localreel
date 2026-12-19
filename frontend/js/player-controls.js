@@ -418,6 +418,7 @@ export function playerControls({ d, stage, toolbar, engine, video, play, playNat
   return {
     exit,
     restartLoop: progress.restartLoop,
+    markerPanel: progress.markerPanel,
     destroy(continuing) {
       clearTimeout(single);
       clearTimeout(timeout);

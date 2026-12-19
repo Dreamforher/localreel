@@ -5,6 +5,40 @@ import { $, btn, change, el, settingRow } from './ui.js';
 const html = document.documentElement;
 const prefs = $('#preferences');
 const controls = [prefs];
+const layouts = ['grid', 'wall', 'list'];
+let smartId;
+const layoutKey = id => 'smartLayout:' + id;
+
+export function smartLayout(id) {
+  const layout = localStorage.getItem(layoutKey(id));
+  return layouts.includes(layout) ? layout : '';
+}
+
+export function bindLayout(id, layout) {
+  if (layouts.includes(layout)) localStorage.setItem(layoutKey(id), layout);
+  else localStorage.removeItem(layoutKey(id));
+  sync();
+}
+
+export function useLayout(id) {
+  smartId = id;
+  sync();
+}
+
+export function defaultView() {
+  return localStorage.getItem('defaultView') || 'all';
+}
+
+export function syncDefaults(lists) {
+  const select = $('#defaultViewChoice');
+  const choices = [['all', '全部影片'], ['recent', '最近播放'], ['favorites', '我的收藏'],
+    ...lists.map(list => ['smart:' + list.id, list.name])];
+  if (!choices.some(([key]) => defaultView() === key)) localStorage.removeItem('defaultView');
+  select.replaceChildren(...choices.map(([value, label]) => new Option(label, value)));
+  select.value = defaultView();
+  syncSelect(select);
+}
+
 const theme = $('#theme');
 theme.onclick = toggleTheme;
 const system = matchMedia('(prefers-color-scheme: dark)');
@@ -61,7 +95,8 @@ export function preferences(container) {
       settingRow('每页加载数', '片库每次加载的影片数。',
         preference('pageSize', '每页加载数', [24, 48, 96].map(n => [n, n + ' 部']), '48')),
       settingRow('随机播放包含扩展格式', '允许随机播放 MKV / M4V，播放能力取决于设备。', extended),
-      settingRow('影片布局', '以封面网格或列表浏览。', control(clone, 'view')),
+      settingRow('默认启动视图', '在本机打开片库时显示。', preference('defaultView', '默认启动视图', [], 'all')),
+      settingRow('影片布局', '以网格、照片墙或列表浏览。', control(clone, 'view')),
       settingRow('网格密度', '调整每行显示的影片数量。', density),
       settingRow('封面显示', clone.querySelector('small'), conceal),
       settingRow('播放进度', clone.querySelector('.resume-help'), control(clone, 'autoResume').parentElement)
@@ -87,7 +122,8 @@ export function sync() {
   }
   const density = localStorage.getItem('density') || 'normal';
   const concealed = localStorage.getItem('conceal') === 'true';
-  const list = localStorage.getItem('view') === 'list';
+  const preferred = (smartId && smartLayout(smartId)) || localStorage.getItem('view');
+  const layout = layouts.includes(preferred) ? preferred : 'grid';
   html.dataset.theme = dark ? 'dark' : 'light';
   theme.title = dark ? '切换浅色模式' : '切换暗色模式';
   theme.setAttribute('aria-label', theme.title);
@@ -97,12 +133,13 @@ export function sync() {
   }
   html.dataset.density = density;
   html.classList.toggle('concealed', concealed);
-  $('#cards').classList.toggle('compact', list);
+  $('#cards').classList.toggle('compact', layout === 'list');
+  $('#cards').classList.toggle('wall', layout === 'wall');
   const resume = $('#playback input[data-setting=autoResume]');
   if (resume) resume.checked = autoResume();
   for (const group of controls) {
     control(group, 'density').value = density;
-    control(group, 'view').value = list ? 'list' : 'grid';
+    control(group, 'view').value = layout;
     syncSelect(control(group, 'view'));
     syncSelect(control(group, 'density'));
     control(group, 'conceal').checked = concealed;
@@ -116,6 +153,15 @@ function bind(group) {
     sync();
   };
   control(group, 'view').onchange = e => {
+    if (smartId && smartLayout(smartId)) {
+      bindLayout(smartId, e.target.value);
+      const select = $('#smart-layout');
+      if (select) {
+        select.value = e.target.value;
+        syncSelect(select);
+      }
+      return;
+    }
     localStorage.setItem('view', e.target.value);
     sync();
   };

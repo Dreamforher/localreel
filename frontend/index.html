@@ -23,7 +23,8 @@
       </strong>
     </div>
     <div id="filters" data-glyph="search">
-      <input type="search" aria-label="搜索影片" aria-keyshortcuts="/" placeholder="搜索片名、标签、备注">
+      <input type="search" aria-label="搜索影片" aria-keyshortcuts="/" placeholder="搜索片名、标签、备注、片段"
+        title='支持 "精确短语"、-排除词、OR 或 |、#标签'>
       <kbd> / </kbd>
       <button id="filter-toggle" popovertarget="refine"><span>筛选</span><span data-glyph="down"></span></button>
     </div>
@@ -106,6 +107,7 @@
         <h2>快捷视图</h2>
         <button id="people" hidden>人物</button>
         <nav id="quick" aria-label="快捷视图"></nav>
+        <button id="markers" data-view="markers" data-glyph="film">片段与书签</button>
         <div class="section-label"><h2 data-glyph="folder">文件夹</h2><button id="mkdir" data-glyph="plus" aria-label="新建文件夹" title="新建文件夹"></button></div>
         <template id="disclosure-icon">
           <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
@@ -143,7 +145,7 @@
       <section id="display-options" popover aria-label="显示选项">
         <h2>视图与显示</h2>
         <div id="preferences">
-          <label>影片布局<select id="view" data-segments><option value="grid" data-icon="grid">网格</option><option value="list" data-icon="list">列表</option></select></label>
+          <label>影片布局<select id="view" data-segments><option value="grid" data-icon="grid">网格</option><option value="wall" data-icon="photo">照片墙</option><option value="list" data-icon="list">列表</option></select></label>
           <label>网格密度<select id="density" data-segments><option value="small">紧凑</option><option value="normal" selected>标准</option><option value="large">宽松</option></select></label>
           <label>隐藏封面<input type="checkbox" id="conceal" class="switch"></label>
           <small>仅本机防误瞥，非隐私加密或访问控制。</small>
@@ -155,6 +157,16 @@
       <div id="selection" role="group" aria-label="批量操作" hidden></div>
       <section id="smart-view" aria-label="智能片单操作" hidden></section>
       <section id="playlist-view" aria-label="片单内容" hidden></section>
+      <section id="markers-wall" aria-label="片段与书签" hidden>
+        <div class="marker-filters">
+          <input type="search" id="marker-search" aria-label="搜索片段" placeholder="标题、备注或片名">
+          <input type="search" id="marker-tag" aria-label="片段标签" list="marker-tags" placeholder="标签（含子标签）">
+          <datalist id="marker-tags"></datalist>
+          <label><input type="checkbox" id="marker-clips">仅看区间片段</label>
+        </div>
+        <div id="marker-cards"></div>
+        <button id="marker-more" hidden>加载更多片段</button>
+      </section>
       <div id="cards"></div>
       <button id="more" hidden>加载更多</button>
     </main>

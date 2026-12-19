@@ -1,56 +1,90 @@
 import { $, api, btn, bytes, el, notify, safe, settingRow } from './ui.js';
 
 const desktop = matchMedia('(hover: hover) and (pointer: fine)');
+const reduced = matchMedia('(prefers-reduced-motion: reduce)');
 const allowed = () => desktop.matches && !$('#conceal').checked;
+
+async function loadSheet(id, visible) {
+  const meta = await api('videos/' + id + '/sprite/meta');
+  if (!meta.ready || !visible()) return;
+  const sheet = new Image();
+  sheet.src = meta.url;
+  await sheet.decode();
+  return { meta, sheet };
+}
+
+function drawFrame(canvas, { meta, sheet }, seconds) {
+  const { pts, cols, frame_w: width, frame_h: height } = meta;
+  const index = pts.reduce((best, t, i) =>
+    Math.abs(t - seconds) < Math.abs(pts[best] - seconds) ? i : best, 0);
+  if (Number(canvas.dataset.frame) === index) return;
+  if (canvas.width !== width) canvas.width = width;
+  if (canvas.height !== height) canvas.height = height;
+  canvas.getContext('2d').drawImage(sheet, index % cols * width, Math.floor(index / cols) * height,
+    width, height, 0, 0, width, height);
+  canvas.dataset.frame = index;
+}
+
+// Share a decode across markers from the same video, then retain only the crops.
+export async function markerFrames(id, targets) {
+  const visible = () => !$('#conceal').checked && targets.some(t => t.host.isConnected);
+  if (!visible()) return;
+  const source = await loadSheet(id, visible);
+  if (!source || !visible()) return;
+  for (const { host, seconds } of targets) {
+    const canvas = el('canvas', '', 'sprite-preview');
+    canvas.setAttribute('aria-hidden', 'true');
+    drawFrame(canvas, source, seconds);
+    host.replaceChildren(canvas);
+  }
+}
 
 // A hover owns at most one decoded sheet. Ignore late responses after leave,
 // including a settings change while metadata or the image is in flight.
 function preview(id, host, card) {
   let ticket = 0;
   let started = false;
-  let sheet, meta, canvas, fraction, seconds, last;
+  let source, canvas, fraction, seconds, timer, length;
   const visible = () => host.isConnected && (card ? allowed() : !host.hidden);
 
   function draw() {
     if (!canvas || !visible()) return;
-    const { pts, cols, frame_w: width, frame_h: height } = meta;
-    const index = pts.reduce((best, t, i) =>
-      Math.abs(t - seconds) < Math.abs(pts[best] - seconds) ? i : best, 0);
-    if (last !== index) {
-      canvas.getContext('2d').drawImage(sheet, index % cols * width, Math.floor(index / cols) * height,
-        width, height, 0, 0, width, height);
-      canvas.dataset.frame = last = index;
-    }
+    drawFrame(canvas, source, seconds);
     if (card) host.style.setProperty('--sprite-progress', fraction);
+    clearTimeout(timer);
+    if (card && !reduced.matches && source.meta.pts.length > 1) timer = setTimeout(advance, 400);
+  }
+
+  function advance() {
+    if (!visible() || reduced.matches || document.hidden) return;
+    const pts = source.meta.pts;
+    seconds = pts[(Number(canvas.dataset.frame) + 1) % pts.length];
+    fraction = Math.min(1, seconds / length);
+    draw();
   }
 
   async function load(current) {
-    const result = await api('videos/' + id + '/sprite/meta');
-    if (!result.ready || current !== ticket || !visible()) return;
-    const img = new Image();
-    img.src = result.url;
-    await img.decode();
-    if (current !== ticket || !visible()) return;
-    sheet = img;
-    meta = result;
+    const result = await loadSheet(id, () => current === ticket && visible());
+    if (!result || current !== ticket || !visible()) return;
+    source = result;
     canvas = el('canvas', '', 'sprite-preview');
-    canvas.width = result.frame_w;
-    canvas.height = result.frame_h;
     canvas.setAttribute('aria-hidden', 'true');
     host.prepend(canvas);
     draw();
   }
 
   function clear() {
+    clearTimeout(timer);
     ticket++;
     started = false;
     canvas?.remove();
-    canvas = sheet = meta = last = null;
+    canvas = source = null;
     host.style.removeProperty('--sprite-progress');
   }
   function show(ratio, duration) {
     if (!visible() || !duration) return clear();
     fraction = ratio;
+    length = duration;
     seconds = ratio * duration;
     if (started) return draw();
     started = true;
@@ -66,6 +100,7 @@ function clearCard() {
   hovered = null;
 }
 desktop.addEventListener('change', clearCard);
+reduced.addEventListener('change', clearCard);
 document.addEventListener('change', event => {
   if (event.target.matches('#conceal,[data-pref=conceal]')) clearCard();
 });

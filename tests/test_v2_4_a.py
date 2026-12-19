@@ -8,7 +8,7 @@ from backend import db as storage, markers
 from backend.db import database
 from live import sample
 from test_aesthetic_polish import offline_page
-from test_catalog import add, items, ok
+from test_catalog import add, items, ok, wait
 from test_phase10_ui import browser_library, button
 from test_v2_player import open_paused
 
@@ -57,9 +57,12 @@ def test_markers(client, tmp_path):
     clip = ok(client.post(path, json=dict(start_sec=2, end_sec=4, title="Scene", note="开头", tag_name="Blue")))
     point = ok(client.post(path, json=dict(start_sec=1, title="点", tag_id=clip["tag_id"])))
     assert ok(client.get(path)) == [point, clip]
+    wait(client, media=True)
+    video = ok(client.get(f"/api/videos/{vid}"))
+    fields = ("duration_sec", "cover_version", "thumb_status", "is_available", "root_name")
     for query in ("开头", "scene", "影片"):
         rows = ok(client.get("/api/markers", params=dict(q=query, tag="blue")))
-        assert rows[-1] == dict(clip, filename="影片.mp4")
+        assert rows[-1] == dict(clip, filename="影片.mp4", **{key: video[key] for key in fields})
     assert not ok(client.get("/api/markers?tag=red"))
     url = f"/api/markers/{clip['id']}"
     assert client.patch(url, json=dict(start_sec=4)).status_code == 422

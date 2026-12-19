@@ -350,6 +350,7 @@ export function openPlayer(v, navigation, timestamp) {
   const updateStats = specs(panel, v);
   emit('details', { d: panel, v, editor, confirmDraft, release });
   const score = panel.querySelector('.score');
+  score.before(controls.markerPanel);
   score.prepend(el('h3', '收藏与评分'));
   score.append(panel.querySelector('.add-playlist'));
   panel.querySelector('.annotations').prepend(el('h3', '标签与备注'));

@@ -253,9 +253,9 @@ impl Service {
     fn stop(&mut self) {
         if let Self::Owned(mut child, job, _) = std::mem::replace(self, Self::Stopped) {
             drop(child.stdin.take());
-            let deadline = Instant::now() + Duration::from_secs(7);
+            let deadline = Instant::now() + Duration::from_secs(2);
             while matches!(child.try_wait(), Ok(None)) && Instant::now() < deadline {
-                sleep(POLL);
+                sleep(POLL.min(deadline.saturating_duration_since(Instant::now())));
             }
             drop(job);
             let _ = child.wait();
@@ -480,5 +480,18 @@ mod tests {
         host.stop();
         assert!(host.start().is_err());
         assert!(matches!(*host.0.lock().unwrap(), Service::Stopped));
+    }
+
+    #[test]
+    fn unresponsive_service_is_reaped_after_short_grace_period() {
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        // Simulate a backend that never observes EOF on the desktop pipe.
+        let mut service =
+            Service::launch(repo.to_owned(), "-cimport time; time.sleep(60)", 9123).unwrap();
+        let start = Instant::now();
+        service.stop();
+        let elapsed = start.elapsed();
+        assert!(elapsed >= Duration::from_secs(2) && elapsed < Duration::from_secs(4));
+        assert!(matches!(service, Service::Stopped));
     }
 }

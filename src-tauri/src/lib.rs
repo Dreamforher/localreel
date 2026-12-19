@@ -52,7 +52,20 @@ fn close_to_tray(app: AppHandle, enabled: Option<bool>) -> Result<bool, String> 
         std::fs::write(path, value.to_string()).map_err(|e| e.to_string())?;
         return Ok(value);
     }
-    Ok(std::fs::read_to_string(path).ok().as_deref() != Some("false"))
+    Ok(tray_enabled(std::fs::read_to_string(path).ok().as_deref()))
+}
+
+fn tray_enabled(saved: Option<&str>) -> bool {
+    saved == Some("true")
+}
+
+#[test]
+fn only_explicit_opt_in_closes_to_tray() {
+    assert!(!tray_enabled(None));
+    assert!(!tray_enabled(Some("false")));
+    assert!(!tray_enabled(Some("true\n")));
+    assert!(!tray_enabled(Some("")));
+    assert!(tray_enabled(Some("true")));
 }
 
 #[tauri::command]
@@ -98,6 +111,14 @@ fn show(app: &AppHandle) {
         let _ = window.unminimize();
         let _ = window.set_focus();
     }
+}
+
+fn quit(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<Backend>().stop();
+        app.exit(0);
+    });
 }
 
 fn tray(app: &AppHandle) -> tauri::Result<()> {
@@ -164,13 +185,7 @@ fn tray(app: &AppHandle) -> tauri::Result<()> {
                     }
                 }
             }
-            "quit" => {
-                let app = app.clone();
-                tauri::async_runtime::spawn_blocking(move || {
-                    app.state::<Backend>().stop();
-                    app.exit(0);
-                });
-            }
+            "quit" => quit(app),
             _ => {}
         })
         .build(app)?;
@@ -242,14 +257,14 @@ pub fn run() {
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
+                let _ = window.hide();
                 let in_library = window
                     .get_webview_window("main")
                     .and_then(|w| w.url().ok())
                     .is_some_and(|url| window.state::<Backend>().accepts(&url));
-                if in_library && close_to_tray(window.app_handle().clone(), None).unwrap_or(true) {
-                    let _ = window.hide();
-                } else {
-                    window.app_handle().exit(0);
+                if !in_library || !close_to_tray(window.app_handle().clone(), None).unwrap_or(false)
+                {
+                    quit(window.app_handle());
                 }
             }
         })

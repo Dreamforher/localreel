@@ -733,6 +733,54 @@ html:has(#center:not([hidden])) { scroll-padding-top: 60px; }
 .face-checks span { padding: 5px 9px; border-radius: var(--radius-sm); font-size: var(--text-sm); }
 .face-checks .ready { color: var(--green); background: var(--green-tint); }
 .face-checks .missing { color: var(--label); background: var(--control-subtle); }
+.face-checks + .face-checks, #faces details { margin-top: 10px; }
+#faces summary { cursor: pointer; color: var(--accent-text); }
+#faces progress { width: 100%; accent-color: var(--accent); }
+.face-setup-status { display: block; }
+.face-setup-status:empty { display: none; }
+.face-setup-status.error { color: var(--red); }
+.face-setup-panel {
+  container-type: inline-size;
+  margin-block: 10px;
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+  color: var(--label);
+}
+.face-setup-panel progress { display: block; height: 10px; margin-top: 6px; }
+.face-setup-steps { display: grid; gap: 8px; margin: 14px 0; padding: 0; list-style: none; }
+.face-setup-steps li {
+  display: grid;
+  grid-template-columns: 18px auto minmax(0, 1fr);
+  gap: 2px 8px;
+  align-items: start;
+  line-height: 1.5;
+}
+.face-setup-steps li > :first-child { display: grid; place-items: center; height: 1.5em; color: var(--label-2); }
+.face-setup-steps li > :last-child { color: var(--label-2); text-align: right; }
+.face-setup-steps [data-status=done] > :first-child { color: var(--green); }
+.face-setup-steps [data-status=running] > span { color: var(--accent-text); }
+.face-setup-steps [data-status=failed] > span { color: var(--red); }
+.face-setup-logs {
+  height: 8em;
+  margin: 0;
+  padding: 8px 10px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--control-subtle);
+  border-radius: var(--radius-sm);
+  font: 12px/1.6 var(--mono);
+}
+@container (max-width: 490px) {
+  .face-setup-steps li { grid-template-columns: 18px minmax(0, 1fr); }
+  .face-setup-steps li > :last-child { grid-column: 2; text-align: left; }
+  .face-setup-steps li > :last-child:empty { display: none; }
+}
+@keyframes face-spin { to { transform: rotate(360deg); } }
+#faces .is-spinning .icon { animation: face-spin .6s linear infinite; }
+@media (prefers-reduced-motion: reduce) {
+  #faces .is-spinning .icon { animation: none; }
+}
 .addresses {
   display: grid;
   grid-template-columns: minmax(120px, 30%) minmax(0, 1fr);
@@ -1240,3 +1288,46 @@ dialog.insights { width: min(900px, 95vw); overflow-wrap: anywhere; }
 .tag-manager section .row strong { flex: 1 1 100px; overflow-wrap: anywhere; }
 .tag-aliases button { max-width: 100%; white-space: normal; }
 .selection-tools { flex-wrap: wrap; }
+
+.task-activity, .task-detail, .task-state {
+  color: var(--label-2);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.task-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr));
+  gap: 0 var(--space-5);
+  margin-top: var(--space-3);
+}
+.task-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-content: center;
+  align-items: center;
+  min-height: 54px;
+  padding: 8px 0;
+  border-top: 1px solid var(--separator);
+}
+.task-row strong { font-size: var(--text-md); overflow-wrap: anywhere; }
+.task-row.running .task-state { color: var(--accent-text); font-weight: 600; }
+.task-detail { grid-column: 1 / 3; }
+.task-row button { grid-area: 1 / 3 / 3 / 4; margin-left: 8px; }
+.task-row progress { grid-column: 1 / -1; width: 100%; height: 6px; margin-top: 6px; accent-color: var(--accent); }
+.host-logs { overflow-wrap: anywhere; }
+.host-logs summary { padding: 0 4px 0 0; }
+.log-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 8px 0; }
+.log-controls .select-box { margin-right: auto; }
+.log-output {
+  max-height: 22rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 12px 0 0;
+  padding: 12px;
+  color: var(--label);
+  background: var(--bg-grouped);
+  border-radius: var(--radius-sm);
+  font: var(--text-sm)/1.7 var(--mono);
+}

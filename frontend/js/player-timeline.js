@@ -1,6 +1,21 @@
 import { api, btn, el, safe, time } from './ui.js';
 import { timelinePreview } from './sprites.js';
 
+export function exportButton(item, done) {
+  const copy = btn('无损导出', async () => {
+    copy.disabled = true;
+    copy.textContent = '导出中…';
+    try {
+      const result = await api('markers/' + item.id + '/export', 'POST');
+      await done(result);
+    } finally {
+      copy.disabled = false;
+      copy.textContent = '无损导出';
+    }
+  });
+  return copy;
+}
+
 export function timeline(engine, id, osd, play) {
   const key = 'bookmarks:' + id;
   let points = [];
@@ -21,16 +36,19 @@ export function timeline(engine, id, osd, play) {
   seek.min = seek.value = 0;
   seek.step = 'any';
   seek.oninput = () => engine.seek(Number(seek.value));
-  seek.onpointerdown = seek.onpointermove = event => {
+  rail.onpointerdown = rail.onpointermove = event => {
     const r = seek.getBoundingClientRect();
-    const fraction = Math.max(0, Math.min(1, (event.clientX - r.left) / r.width));
+    const tick = event.target.closest('.markers button');
     const duration = state().duration;
-    label.textContent = time(fraction * duration);
+    const fraction = tick ? Number(tick.dataset.start) / duration :
+      Math.max(0, Math.min(1, (event.clientX - r.left) / r.width));
+    label.textContent = tick ? tick.ariaLabel : time(fraction * duration);
+    preview.classList.toggle('marker-tip', !!tick);
     preview.style.setProperty('--seek-position', fraction * 100 + '%');
     preview.hidden = false;
     if (event.pointerType === 'mouse' || event.buttons) frames.show(fraction, duration);
   };
-  seek.onpointerleave = seek.onpointercancel = () => {
+  rail.onpointerleave = rail.onpointercancel = () => {
     preview.hidden = true;
     frames.clear();
   };
@@ -77,6 +95,8 @@ export function timeline(engine, id, osd, play) {
   actions.append(btn('设 A 点', () => setLoop('a')), btn('设 B 点', () => setLoop('b')),
     btn('开关循环', () => setLoop('toggle')), btn('清除', () => setLoop('clear')));
   const list = el('div', '', 'bookmarks');
+  const markerPanel = el('section', '', 'marker-panel');
+  markerPanel.hidden = true;
   const path = 'videos/' + id + '/markers';
   const editor = el('form', '', 'marker-editor');
   const downloads = el('div', '', 'bookmarks clip-files');
@@ -149,43 +169,60 @@ export function timeline(engine, id, osd, play) {
   function renderBookmarks() {
     markers.replaceChildren();
     list.replaceChildren();
+    markerPanel.hidden = !points.length;
+    markerPanel.replaceChildren(el('h3', '本片片段与书签'));
     for (const item of points) {
       const { start_sec: a, end_sec: b } = item;
-      const dot = el('i');
-      const duration = state().duration;
-      if (duration && a < duration) {
-        dot.style.left = percent(a);
-        if (b !== null) dot.style.width = percent(Math.min(b, duration) - a);
-        markers.append(dot);
-      }
-      const row = el('div', '', 'player-row');
-      row.append(btn(time(a) + (b === null ? '' : ' – ' + time(b)) + ' · ' + item.title, () => {
+      const title = time(a) + (b === null ? '' : ' – ' + time(b)) + ' · ' + item.title;
+      const caption = title + (item.tag_name ? ' · #' + item.tag_name : '');
+      const jump = () => {
         if (enabled) setLoop('clear');
         engine.seek(a);
+      };
+      const duration = state().duration;
+      if (duration && a < duration) {
+        const tick = btn('', jump);
+        tick.setAttribute('aria-label', caption);
+        tick.dataset.start = a;
+        tick.style.left = percent(a);
+        tick.append(el('i'));
+        markers.append(tick);
+        if (b !== null) {
+          const interval = el('span');
+          interval.style.left = percent(a);
+          interval.style.width = percent(Math.min(b, duration) - a);
+          markers.append(interval);
+        }
+      }
+      const entry = el('div', '', 'marker-entry');
+      entry.append(btn(caption, jump, 'marker-link'));
+      markerPanel.append(entry);
+      const row = el('div', '', 'player-row');
+      row.append(btn(title, () => {
+        jump();
         // Point bookmarks seek without changing pause state. Clips start playback.
         if (b !== null) return play();
       }, 'marker-jump'));
       if (item.tag_name || item.note) row.append(el('small',
         [item.tag_name && '#' + item.tag_name, item.note].filter(Boolean).join(' · ')));
       if (b !== null) {
-        const copy = btn('无损导出', async () => {
-          copy.disabled = true;
-          copy.textContent = '导出中…';
-          try {
-            const result = await api('markers/' + item.id + '/export', 'POST');
-            hint.textContent = result.keyframe_note;
-            await showFiles(result.filename);
-            osd('导出完成');
-          } finally { copy.disabled = false; copy.textContent = '无损导出'; }
+        const copy = exportButton(item, async result => {
+          hint.textContent = result.keyframe_note;
+          await showFiles(result.filename);
+          osd('导出完成');
         });
-        row.append(btn('循环', () => {
+        const repeat = () => {
           start = a;
           end = b;
           enabled = false;
           setLoop('toggle');
           engine.seek(a);
           return play();
-        }), copy);
+        };
+        row.append(btn('循环', repeat), copy);
+        const exportClip = exportButton(item, file => osd('已导出 ' + file.filename));
+        exportClip.setAttribute('aria-label', '无损导出 ' + item.title);
+        entry.append(btn('循环', repeat), exportClip);
       }
       row.append(btn('编辑', () => edit(item)), btn('删除', async () => {
         await api('markers/' + item.id, 'DELETE');
@@ -236,7 +273,7 @@ export function timeline(engine, id, osd, play) {
   engine.on('timeupdate', update);
   engine.on('seeking', update);
   update();
-  return { rail, clock, tools, bookmark, setLoop, restartLoop() {
+  return { rail, clock, tools, markerPanel, bookmark, setLoop, restartLoop() {
     if (enabled) engine.seek(start);
     return enabled;
   } };

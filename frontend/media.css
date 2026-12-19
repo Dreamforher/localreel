@@ -158,6 +158,64 @@ article:is(:hover, :focus-within) .cover-frame :is(.favorite, .inspect-button) {
 .compact .card-tags { flex-wrap: wrap; max-width: 100%; }
 .compact .tag-strip { display: contents; }
 .compact .card-tags button { max-width: 100%; }
+
+#cards.wall { gap: 4px; }
+#cards.wall :is(article, .cover, .skeleton-cover) { border-radius: 6px; }
+#cards.wall .cover { transform: none; }
+#cards.wall .card-info {
+  position: absolute;
+  inset: auto 0 0;
+  z-index: 1;
+  padding: 0 10px 6px;
+  background: #101622;
+  border-radius: 0 0 6px 6px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--dur-fast) ease;
+}
+#cards.wall article:is(:hover, :focus-within) .card-info { opacity: 1; }
+#cards.wall .filename { color: white; min-height: var(--hit); background: transparent; }
+#cards.wall .filename span { -webkit-line-clamp: 1; }
+#cards.wall .meta { min-height: 0; }
+#cards.wall .meta small { color: #d7deed; max-width: 100%; }
+#cards.wall :is(.card-tags, .skeleton-info) { display: none; }
+#cards.wall .meta .card-root { display: inline; }
+#cards.wall .cover-frame { overflow: hidden; border-radius: inherit; }
+#cards.wall .cover-frame :is(.favorite, .inspect-button) { z-index: 2; }
+#preferences label:has(#view), .preferences label:has([data-pref=view]) { flex-wrap: wrap; }
+:is(#preferences, .preferences) .segments:has([value=wall]) button { padding-inline: 7px; }
+
+#markers { width: 100%; justify-content: flex-start; gap: 10px; padding: 6px 10px; color: var(--label-2); }
+.marker-filters { display: flex; flex-wrap: wrap; gap: 10px; margin-block: 4px 18px; }
+.marker-filters input[type=search] { flex: 1 1 160px; min-width: 0; }
+.marker-filters #marker-search { flex-grow: 3; }
+.marker-filters label { min-height: var(--hit); }
+#marker-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 240px), 1fr));
+  gap: 16px;
+}
+.marker-card { display: flex; flex-direction: column; align-items: flex-start; overflow: hidden; }
+.marker-card .marker-open {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  width: 100%;
+  padding: 0 0 10px;
+  border: 0;
+  gap: 6px;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  background: transparent;
+}
+.marker-card .marker-open:enabled:hover { background: var(--control-hover); }
+.marker-open :is(strong, small) { padding-inline: 12px; }
+.marker-open small { color: var(--label-2); }
+.marker-frame { position: relative; aspect-ratio: 16 / 9; background: var(--cover); margin-bottom: 4px; }
+.marker-frame :is(img, canvas) { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.concealed .marker-frame > * { display: none; }
+.marker-open + button { margin: auto 10px 10px; }
+#marker-more { display: block; margin: 16px auto; }
 @media (max-width: 767px) {
   #cards { gap: 12px 8px; }
   [data-density="small"] #cards:not(.compact) { column-gap: 4px; }
@@ -760,7 +818,29 @@ dialog.player {
 .buffered i, .markers i { position: absolute; height: 100%; background: #747e90; border-radius: 4px; }
 .elapsed { background: #71adff; }
 .loop-region { background: #f6bd4a; height: 7px; right: auto; }
-.markers i { top: -4px; width: 3px; height: 13px; background: #fc9ab4; }
+.markers { z-index: 1; }
+.markers span { position: absolute; height: 4px; background: #fc9ab4; }
+.markers button {
+  position: absolute;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: var(--hit);
+  height: var(--hit);
+  pointer-events: none;
+}
+.markers i {
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: 3px;
+  height: 15px;
+  background: #fc9ab4;
+  pointer-events: auto;
+  cursor: pointer;
+}
+.markers i::before { content: ""; position: absolute; inset: -5px -5px; }
+.screen .markers button:hover { background: transparent; }
+.markers button:is(:hover, :focus-visible) i { background: white; }
 .seek-rail input[type=range] { position: absolute; width: 100%; appearance: none; }
 .seek-rail input::-webkit-slider-thumb {
   appearance: none;
@@ -788,7 +868,9 @@ dialog.player {
   text-align: center;
   z-index: 2;
 }
-.time-preview:has(canvas) { --edge: min(102px, 50%); width: min(204px, 100%); padding: 6px; }
+.time-preview:has(canvas), .time-preview.marker-tip { --edge: min(102px, 50%); width: min(204px, 100%); padding: 6px; }
+.time-preview.marker-tip { white-space: normal; overflow-wrap: anywhere; }
+.time-preview.marker-tip span { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .time-preview canvas { display: block; width: 100%; height: auto; margin-bottom: 4px; border-radius: 4px; }
 .cover .sprite-preview { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .cover:has(.sprite-preview) img, .cover:has(.sprite-preview) :is(.play-badge,progress) { visibility: hidden; }
@@ -963,4 +1045,17 @@ dialog.player:is(.web-full, .true-full) :is(.screen, .video-stage) {
   min-width: 0;
 }
 .player-menu .clip-files a { color: #afdaff; flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.markers i { min-width: 3px; }
+.player-info .marker-panel, .player-info .marker-panel + .score {
+  margin-top: 18px;
+  padding-top: 18px;
+  border-top: 1px solid var(--separator);
+}
+.marker-entry { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+.marker-entry .marker-link {
+  flex: 1 1 100%;
+  min-width: 0;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}

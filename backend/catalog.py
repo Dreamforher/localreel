@@ -1,14 +1,15 @@
 import ctypes
 import json
+import logging
 import os
 from collections import defaultdict
 from pathlib import Path
-from queue import Queue
-from threading import Event, Lock, Thread
+from threading import Condition, Event, Thread
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
+from . import ignore
 from .db import cached_aggregate, database, disk_lock, now, root
 from .media import counts, pending_changed
 from .paths import SCANNABLE_MEDIA_EXTS, checked, identity, stat_identity
@@ -17,6 +18,7 @@ from .playback import activity
 from .scheduler import Scheduler, SCAN
 
 router = APIRouter(prefix="/api")
+log = logging.getLogger(__name__)
 
 
 def path_fields(rel):
@@ -63,9 +65,8 @@ def collect(base, stop=None, manual=None):
         skipped += 1
         if len(samples) < 20:
             samples.append(f"{path.relative_to(base).as_posix()} · {reason}")
-
-    def fail(error):
-        raise error
+        elif reason == "忽略规则" and not any(s.endswith(" · 忽略规则") for s in samples):
+            samples[-1] = f"{path.relative_to(base).as_posix()} · {reason}"
 
     def yield_to_playback():
         if isinstance(stop, ScanSignal):
@@ -74,11 +75,10 @@ def collect(base, stop=None, manual=None):
             manual.wait(0.025)
             check_stop(stop)
 
-    for index, (parent, children, names) in enumerate(os.walk(base, onerror=fail)):
+    for index, (directory, children, names, rules) in enumerate(ignore.walk(base)):
         check_stop(stop)
         if index % 32 == 0:
             yield_to_playback()
-        directory = Path(parent)
         kept = []
         for n in children:
             check_stop(stop)
@@ -88,6 +88,9 @@ def collect(base, stop=None, manual=None):
             child = directory / n
             if child.is_symlink() or child.is_junction():
                 skip(child, "目录链接")
+                continue
+            if ignore.ignored(child, rules, directory=True):
+                skip(child, "忽略规则")
                 continue
             kept.append(n)
         children[:] = kept
@@ -99,6 +102,11 @@ def collect(base, stop=None, manual=None):
             if number and number % 256 == 0:
                 yield_to_playback()
             p = directory / name
+            if name in ignore.SOURCES:
+                continue
+            if ignore.ignored(p, rules):
+                skip(p, "忽略规则")
+                continue
             if name.startswith(".") or p.suffix.lower() not in SCANNABLE_MEDIA_EXTS:
                 skip(p, "隐藏文件" if name.startswith(".") else "格式未支持")
                 continue
@@ -201,8 +209,9 @@ def scan_once(rid, stop=None, manual=None):
         except (OSError, HTTPException) as exc:
             error = str(exc) or type(exc).__name__
         if not error:
-            publish(db, rid, before[-1], dirs, files, summary, verified)
+            publish(db, rid, before[-1], dirs, files, summary, verified, stop)
         finish_scan(db, r, summary, error)
+        check_stop(stop)
     if not error:
         pending_changed.set()
     return True
@@ -228,6 +237,7 @@ def verify_copies(directory, previous, files, stop):
         return verified
     with database() as db:
         for key, entry in files.items():
+            check_stop(stop)
             candidates = missing.get((entry[2].casefold(), entry[5]), ())
             if key in active or len(candidates) != 1 or candidates[0]["file_identity"] == entry[4]:
                 continue
@@ -246,7 +256,7 @@ def verify_copies(directory, previous, files, stop):
     return verified
 
 
-def publish(db, rid, frozen, dirs, files, summary, verified):
+def publish(db, rid, frozen, dirs, files, summary, verified, stop=None):
     for key in frozen:
         if files.pop(key, None):
             summary["skipped"] += 1
@@ -264,6 +274,7 @@ def publish(db, rid, frozen, dirs, files, summary, verified):
     existing = {}
     missing = {}
     for row in rows:
+        check_stop(stop)
         key = row["rel_path"].casefold()
         if key in frozen:
             continue
@@ -279,6 +290,7 @@ def publish(db, rid, frozen, dirs, files, summary, verified):
         if key not in existing:
             new[entry[2].casefold(), entry[5]].append(key)
     for signature, candidates in old.items():
+        check_stop(stop)
         if (len(candidates) == 1 and len(new[signature]) == 1 and
                 (candidates[0]["file_identity"] == files[new[signature][0]][4] or
                  (candidates[0]["id"], new[signature][0]) in verified)):
@@ -288,6 +300,7 @@ def publish(db, rid, frozen, dirs, files, summary, verified):
             summary["missing"] += len(candidates)
             db.executemany("UPDATE videos SET status='missing' WHERE id=?", [(v["id"],) for v in candidates])
     for key, snapshot in files.items():
+        check_stop(stop)
         entry, mtime_ns = snapshot[:-1], snapshot[-1]
         row = existing.get(key)
         # A unique move in this scan takes priority over an older occupant.
@@ -355,9 +368,12 @@ class Scans:
         self.running = None
         self.dirty = False
         self.stop = Event()
+        self.interrupt = Event()
+        self.completed = self.total = 0
+        self.cancelled = False
+        # Insertion order is the queue, including the currently running root.
         self.pending = {}
-        self.lock = Lock()
-        self.queue = Queue()
+        self.lock = Condition()
         self.thread = Thread(target=self.work, daemon=True)
         self.thread.start()
 
@@ -365,42 +381,75 @@ class Scans:
         with self.lock:
             if self.stop.is_set():
                 return
-            if (changed or not automatic) and self.running == rid:
+            if not self.pending:
+                self.completed = self.total = 0
+                self.cancelled = False
+            if (changed or not automatic) and self.running == rid and not self.interrupt.is_set():
                 self.dirty = True
             if rid not in self.pending:
                 self.pending[rid] = Event()
-                self.queue.put(rid)
+                self.total += 1
+                self.lock.notify()
             # A manual request also promotes an already running startup scan.
             if not automatic:
                 self.pending[rid].set()
 
+    def cancel(self):
+        with self.lock:
+            if self.pending:
+                self.cancelled = True
+                self.interrupt.set()
+                self.pending.clear()
+            return {"cancelled": self.cancelled, "running": self.running is not None}
+
+    def snapshot(self):
+        with self.lock:
+            ids = set(self.pending)
+            if self.running is not None:
+                ids.add(self.running)
+            return dict(scanning=sorted(ids), cancelled=self.cancelled,
+                        done=self.completed, total=self.total)
+
     def work(self):
-        while (rid := self.queue.get()) is not None and not self.stop.is_set():
+        while True:
+            with self.lock:
+                self.lock.wait_for(lambda: self.pending or self.stop.is_set())
+                if self.stop.is_set():
+                    return
+                rid, manual = next(iter(self.pending.items()))
+                self.running = rid
+                self.interrupt = Event()
             retry = False
             try:
-                with self.lock:
-                    manual = self.pending[rid]
-                    self.running = rid
                 with self.scheduler.claim(SCAN, rid):
-                    signal = ScanSignal(self.stop, self.scheduler, rid)
+                    signal = ScanSignal(self.interrupt, self.scheduler, rid)
                     signal.checkpoint()
+                    log.info("开始扫描目录 #%s", rid)
                     retry = synchronize(rid, signal, manual) is False
+                    if not retry:
+                        log.info("目录 #%s 扫描结束", rid)
             except ScanStopped:
-                return
+                log.info("目录 #%s 扫描已取消", rid)
             except Exception as exc:
+                log.exception("目录 #%s 扫描失败", rid)
                 with disk_lock, database() as db:
                     finish_scan(db, root(db, rid), empty_summary(), str(exc) or type(exc).__name__)
             finally:
                 with self.lock:
                     retry = retry or self.dirty
                     self.running, self.dirty = None, False
-                    if retry and not self.stop.is_set():
-                        self.queue.put(rid)
-                    else:
+                    # A fresh request can arrive while a cancelled walk unwinds.
+                    if self.pending.get(rid) is manual:
                         del self.pending[rid]
+                        if retry and not self.stop.is_set():
+                            self.pending[rid] = manual
+                        else:
+                            self.completed += 1
 
     def wake_for_stop(self):
-        self.queue.put(None)
+        with self.lock:
+            self.interrupt.set()
+            self.lock.notify()
 
     def close(self):
         self.stop.set()
@@ -549,11 +598,15 @@ def scan(request: Request, body: Scan = Scan()):
     return {"scheduled": len(ids)}
 
 
+@router.post("/scan/cancel")
+def cancel_scan(request: Request):
+    return request.app.state.scans.cancel()
+
+
 @router.get("/scan/status")
 def status(request: Request):
-    scans = request.app.state.scans
-    with scans.lock:
-        pending = sorted(scans.pending)
+    scan_state = request.app.state.scans.snapshot()
+    pending = scan_state["scanning"]
     with database() as db:
         db.execute("BEGIN")
         entries = db.execute(
@@ -582,6 +635,7 @@ def status(request: Request):
         "structural_revision": structural,
         "playlist_revision": playlists,
         "scanning": pending,
+        "cancelled": scan_state["cancelled"],
         "moves": moves,
         "last_scan": [r["last_scanned_at"] for r in entries],
         "scanning_names": [r["name"] for r in entries if r["id"] in pending],

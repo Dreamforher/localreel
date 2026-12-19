@@ -40,7 +40,8 @@ def tool(argv):
     stop = getattr(_context, "stop", None)
     if stop and stop.is_set():
         raise MediaStopped
-    with subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=flags) as process:
+    with subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, creationflags=flags) as process:
         try:
             for _ in range(360):
                 if (stop and stop.is_set()) or (getattr(_context, "yield_cover", None)

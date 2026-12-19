@@ -5,6 +5,7 @@ import { menuItem, showMenu } from './context-menu.js';
 import { closeInspector } from './inspector.js';
 import { playPlaylist, playSmart } from './queue.js';
 import { smartDefinition } from './organize.js';
+import { bindLayout, defaultView, smartLayout, syncDefaults, useLayout } from './preferences.js';
 
 const sidebar = $('#playlists');
 const view = $('#playlist-view');
@@ -34,8 +35,9 @@ document.addEventListener('directory', ({ detail }) => {
   highlight();
   view.replaceChildren();
   view.hidden = !showing;
-  document.querySelector('main').classList.toggle('show-playlist', showing);
-  if (showing) {
+  const hideGallery = showing || detail === 'markers';
+  document.querySelector('main').classList.toggle('show-playlist', hideGallery);
+  if (hideGallery) {
     indexVideos([]);
     $('#cards').replaceChildren();
   }
@@ -301,6 +303,11 @@ const smartSidebar = $('#smart-playlists');
 const smartView = $('#smart-view');
 const saveSmart = $('#save-smart');
 let smartRequest = 0;
+let smartLists = [];
+
+export function startupPlaylist() {
+  return smartLists.find(list => 'smart:' + list.id === defaultView());
+}
 
 function selectSmart(list) {
   if (!closeInspector()) return;
@@ -332,7 +339,20 @@ function renderSmart() {
     actions.append(btn('保存修改', () => saveSmart.click(), 'btn-primary', 'check'),
       btn('取消修改', () => selectSmart(list)));
   } else {
+    const layout = el('select');
+    layout.id = 'smart-layout';
+    layout.setAttribute('aria-label', '智能片单布局');
+    layout.add(new Option('跟随全局布局', ''));
+    for (const option of $('#view').options) layout.add(new Option(option.label, option.value));
+    layout.value = smartLayout(list.id);
+    layout.onchange = () => bindLayout(list.id, layout.value);
+    const key = 'smart:' + list.id;
     actions.append(btn('从头顺序连播', () => playSmart(list), 'btn-primary', 'play'),
+      layout, btn(defaultView() === key ? '取消默认视图' : '设为默认启动视图', () => {
+        const select = $('#defaultViewChoice');
+        select.value = defaultView() === key ? 'all' : key;
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+      }, '', 'star'),
       btn('改名', () => renameSmart(list), '', 'edit'),
       btn('编辑条件', () => {
         state.editingSmart = true;
@@ -349,8 +369,13 @@ function renderSmart() {
 
 document.addEventListener('directory', ({ detail }) => {
   if (detail !== 'smart') state.smart = null;
+  useLayout(state.smart?.id);
   state.editingSmart = false;
   renderSmart();
+});
+
+document.addEventListener('change', event => {
+  if (event.target.id === 'defaultViewChoice') renderSmart();
 });
 
 document.addEventListener('filter', ({ detail }) => {
@@ -377,13 +402,15 @@ export async function syncSmart() {
   const ticket = ++smartRequest;
   const lists = await api('smart-playlists');
   if (ticket !== smartRequest) return lists;
+  smartLists = lists;
+  syncDefaults(lists);
   $('#smart-group').hidden = !lists.length;
   smartSidebar.replaceChildren(...lists.map(smartLink));
   highlightSmart();
-  if (!state.smart || state.editingSmart) return lists;
+  if (!state.smart) return lists;
   const current = lists.find(row => row.id === state.smart.id);
   if (!current) $('#quick [data-view=all]').click();
-  else if (current.version !== state.smart.version) emit('select-smart', current);
+  else if (!state.editingSmart && current.version !== state.smart.version) emit('select-smart', current);
   return lists;
 }
 
@@ -391,6 +418,7 @@ async function removeSmart(list) {
   if (!confirm('删除智能片单「' + list.name + '」？只删除筛选配置，保留所有影片。')) return;
   try {
     await api('smart-playlists/' + list.id + '?version=' + list.version, 'DELETE');
+    bindLayout(list.id, '');
     if (state.smart?.id === list.id) $('#quick [data-view=all]').click();
   } finally {
     await refreshAfterWrite(syncSmart);

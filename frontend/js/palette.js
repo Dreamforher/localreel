@@ -13,6 +13,7 @@ export function palette() {
 
   const commands = [];
   if (!$('#people').hidden) add('视图', '人物', () => $('#people').click());
+  add('视图', '片段与书签', () => $('#markers').click());
   function add(type, name, run) {
     commands.push({ type, name, run });
   }

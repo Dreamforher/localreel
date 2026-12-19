@@ -74,7 +74,8 @@ def render(path, duration, target, interrupted):
     argv = command(path, duration, target)
     flags = subprocess.CREATE_NO_WINDOW | subprocess.IDLE_PRIORITY_CLASS if os.name == "nt" else 0
     deadline = monotonic() + TIMEOUT
-    with subprocess.Popen(argv, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, creationflags=flags) as proc:
+    with subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                          stderr=subprocess.PIPE, creationflags=flags) as proc:
         try:
             while True:
                 if interrupted():
@@ -113,6 +114,7 @@ class SpriteWorker:
         self.wake = covers.idle_changed
         self.stop = Event()
         self.scanning = Event()
+        self.rendering = Event()
         self.scheduler = covers.scheduler
         self.low_priority = self.scheduler.low_priority
         self.generation = 0
@@ -183,6 +185,7 @@ class SpriteWorker:
             r = root(db, row["root_id"])
         if self.scheduler.busy(LOW, r["id"]):
             return False
+        self.rendering.set()
         try:
             path = media.source(r, row)
             stamp = path.stat().st_mtime_ns
@@ -205,6 +208,8 @@ class SpriteWorker:
                     status='failed',retries=retries+1,error=excluded.error,updated_at=excluded.updated_at""",
                            (row["id"], type(exc).__name__, now()))
             return True
+        finally:
+            self.rendering.clear()
 
     def publish(self, ticket, row, r, stamp, pts, target):
         size = target.stat().st_size

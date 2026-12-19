@@ -100,7 +100,7 @@ def database():
             _open_connections.remove(conn)
 
 
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 
 # Execute statements separately. executescript would implicitly commit a pending transaction.
 BASE_SCHEMA = """
@@ -402,6 +402,11 @@ def migrate_v10(db):
     db.execute("CREATE INDEX IF NOT EXISTS faces_person ON faces(person_id)")
 
 
+def migrate_v11(db):
+    if "starred" not in {r[1] for r in db.execute("PRAGMA table_info(people)")}:
+        db.execute("ALTER TABLE people ADD COLUMN starred INTEGER NOT NULL DEFAULT 0")
+
+
 def initialize():
     (data() / "thumbnails").mkdir(parents=True, exist_ok=True)
     with database() as db:
@@ -431,6 +436,8 @@ def initialize():
             migrate_v9(db)
         if version < 10:
             migrate_v10(db)
+        if version < 11:
+            migrate_v11(db)
         db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
     with _aggregate_lock:
         _aggregates.clear()

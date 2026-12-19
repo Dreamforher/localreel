@@ -167,18 +167,19 @@ def test_tray_preference(tmp_path, monkeypatch):
             window.__TAURI__ = {core: {invoke: async (command, args) => {
               if (command !== 'close_to_tray') return false;
               if (args.enabled !== undefined) localStorage.traySetting = args.enabled;
-              return localStorage.traySetting !== 'false';
+              return localStorage.traySetting === 'true';
             }}};
         """)
-        for expected in (True, False):
+        for expected in (False, True, False):
             page.reload()
             page.locator("#settings").click()
             page.locator('[aria-controls="appearance"]').click()
-            toggle = page.get_by_label("关闭窗口最小化到托盘")
+            toggle = page.get_by_label("关闭窗口时最小化到托盘")
+            expect(page.locator("#appearance")).to_contain_text("关闭后点击右上角 × 将直接退出应用")
             expect(toggle).to_be_enabled()
             assert toggle.is_checked() is expected
-            if expected:
-                toggle.uncheck()
+            toggle.set_checked(not expected)
+            expect(toggle).to_be_enabled()
 
 
 def test_insight_limits_and_permissions(client, tmp_path):

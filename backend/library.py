@@ -12,7 +12,8 @@ from .paths import BASELINE_PLAYABLE_EXTS, EXTENDED_MEDIA_EXTS
 router = APIRouter(prefix="/api")
 JOIN = " FROM videos v JOIN roots r ON r.id=v.root_id "
 COLS = "v.*,r.name AS root_name,r.path AS root_path,r.is_available"
-Sort = Literal["name", "size", "mtime", "last_played_at", "duration", "play_count", "rating", "random"]
+Sort = Literal["name", "size", "mtime", "created_at", "resolution", "last_played_at", "duration",
+               "play_count", "rating", "random"]
 TagList = Annotated[list[str] | None, Query()]
 Nonnegative = Annotated[float | None, Query(ge=0, allow_inf_nan=False)]
 ByteSize = Annotated[int | None, Query(ge=0, le=2**63 - 1)]
@@ -22,6 +23,77 @@ RESOLUTION = """CASE
     WHEN min(width,height)>=1080 OR max(width,height)>=1920 THEN '1080p'
     WHEN min(width,height)>=720 OR max(width,height)>=1280 THEN '720p'
     ELSE 'sd' END"""
+
+
+TAG_FAMILY = """(WITH RECURSIVE family(id) AS (
+    SELECT id FROM tags WHERE key=?
+    UNION SELECT tag_id FROM tag_aliases WHERE fold(alias)=?
+    UNION SELECT t.id FROM tags t JOIN family ON t.parent_id=family.id)
+    SELECT id FROM family)"""
+VIDEO_TAG = "EXISTS(SELECT 1 FROM video_tags vt WHERE vt.vid=v.id AND vt.tid IN " + TAG_FAMILY + ")"
+
+
+def search_tokens(query):
+    """Yield (text, excluded, tag) or None between alternatives. Quotes protect operators."""
+    i = 0
+    while i < len(query):
+        if query[i].isspace():
+            i += 1
+            continue
+        if query[i] == "|":
+            yield None
+            i += 1
+            continue
+        start = i
+        negative = query[i] == "-"
+        i += int(negative)
+        tag = query.startswith("#", i)
+        i += int(tag)
+        quoted = False
+        chars = []
+        while i < len(query):
+            ch = query[i]
+            if ch == '"':
+                quoted = not quoted
+            elif not quoted and (ch.isspace() or ch == "|"):
+                break
+            else:
+                chars.append(ch)
+            i += 1
+        if query[start:i].casefold() == "or":
+            yield None
+        elif chars:
+            yield "".join(chars).casefold(), negative, tag
+
+
+def keyword_filter(query, match_folder):
+    fields = [
+        "instr(fold(v.filename),?)",
+        "instr(fold(v.notes),?)",
+        "EXISTS(SELECT 1 FROM video_tags JOIN tags ON tid=tags.id WHERE vid=v.id AND instr(tags.key,?))",
+        "EXISTS(SELECT 1 FROM video_tags JOIN tag_aliases ON tid=tag_id WHERE vid=v.id AND instr(fold(alias),?))",
+        """EXISTS(SELECT 1 FROM video_markers m WHERE m.video_id=v.id
+                  AND (instr(fold(m.title),?) OR instr(fold(m.note),?)))""",
+    ]
+    if match_folder:
+        fields.append("instr(fold(v.folder_rel_path),?)")
+    text = "(" + " OR ".join(fields) + ")"
+    groups = [[]]
+    args = []
+    terms = 0
+    for token in search_tokens(query):
+        if token is None:
+            if groups[-1]:
+                groups.append([])
+            continue
+        terms += 1
+        if terms > 500:
+            raise HTTPException(422, "搜索条件过多")
+        word, negative, tag = token
+        condition = VIDEO_TAG if tag else text
+        groups[-1].append(("NOT " if negative else "") + condition)
+        args.extend([word] * condition.count("?"))
+    return " OR ".join(" AND ".join(group) for group in groups if group), args
 
 
 def filters(
@@ -61,27 +133,15 @@ def filters(
         require("v.folder_rel_path=?", folder)
     elif folder:
         require("(v.folder_rel_path=? OR instr(v.folder_rel_path,?)=1)", folder, folder + "/")
-    tag_sql = "SELECT 1 FROM video_tags vt WHERE vt.vid=v.id AND "
-    descendants = """vt.tid IN (WITH RECURSIVE family(id) AS (
-        SELECT id FROM tags WHERE key=?
-        UNION SELECT tag_id FROM tag_aliases WHERE fold(alias)=?
-        UNION SELECT t.id FROM tags t JOIN family ON t.parent_id=family.id)
-        SELECT id FROM family)"""
-    for word in q.casefold().split():
-        fields = [
-            "instr(fold(v.filename),?)",
-            "instr(fold(v.notes),?)",
-            "EXISTS(SELECT 1 FROM video_tags JOIN tags ON tid=tags.id WHERE vid=v.id AND instr(tags.key,?))",
-            "EXISTS(SELECT 1 FROM video_tags JOIN tag_aliases ON tid=tag_id WHERE vid=v.id AND instr(fold(alias),?))",
-        ]
-        if match_folder:
-            fields.append("instr(fold(v.folder_rel_path),?)")
-        require("(" + " OR ".join(fields) + ")", *([word] * len(fields)))
+    if q:
+        keywords, values = keyword_filter(q, match_folder)
+        if keywords:
+            require("(" + keywords + ")", *values)
     for group, exclude, either in ((tags, False, tag_mode == "or"), (any_tags, False, True),
                                    (exclude_tags, True, True)):
         keys = list(dict.fromkeys(tag.strip().casefold() for tag in group or []))
         if keys:
-            tests = ["EXISTS(" + tag_sql + descendants + ")"] * len(keys)
+            tests = [VIDEO_TAG] * len(keys)
             joiner = " OR " if either else " AND "
             require(("NOT (" if exclude else "(") + joiner.join(tests) + ")", *(key for key in keys for _ in range(2)))
     if favorite_only:
@@ -164,6 +224,8 @@ def order_by(db, sort, order, seed):
         "name": "natural_sort_key",
         "size": "size_bytes",
         "mtime": "mtime",
+        "created_at": "v.created_at",
+        "resolution": "CASE WHEN width>0 AND height>0 THEN width * height END",
         "last_played_at": "CASE WHEN play_count>0 THEN last_played_at END",
         "duration": "CASE WHEN duration_sec>0 THEN duration_sec END",
         "play_count": "play_count",

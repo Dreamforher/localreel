@@ -4,7 +4,7 @@ import { playbackSettings } from './playback-settings.js';
 import { spriteSettings } from './sprites.js';
 import { openDuplicates } from './duplicates.js';
 import { icon } from './icons.js';
-import { $, api, btn, change, dialog, el, emit, field, notify, promptDialog, safe, settingRow } from './ui.js';
+import { $, api, btn, change, copyText, dialog, el, emit, field, notify, promptDialog, safe, settingRow } from './ui.js';
 import { chooseFolder } from './folder-picker.js';
 import { nativeMpv } from './player-engine.js';
 import { mpvStatus, closeToTray, isDesktop, pickFolder, getAutostart, setAutostart, onAutostartChanged } from './desktop.js';
@@ -31,6 +31,7 @@ function scene(id, name, scope = '主机') {
     for (const item of scenes.children) item.removeAttribute('aria-current');
     tab.setAttribute('aria-current', 'true');
     for (const item of panes.children) item.hidden = item !== panel;
+    syncMonitoring();
     if (panel === playback && isDesktop) refreshMpv();
     if (panel === faces) refreshFaces();
     if (panel === security) {
@@ -113,6 +114,60 @@ function savedSwitch(parent, title, description, request) {
   return () => update();
 }
 
+function monitorTasks(box) {
+  const activity = el('div', '正在读取任务…', 'task-activity');
+  const list = el('div', '', 'task-list');
+  box.append(activity, list);
+  const rows = new Map();
+  function addRow(task) {
+    const row = el('div', '', 'task-row');
+    row.dataset.task = task.id;
+    const badge = el('span', '', 'task-state');
+    const detail = el('span', '', 'task-detail');
+    const meter = el('progress');
+    meter.max = 100;
+    meter.setAttribute('aria-label', task.name + '进度');
+    const stop = btn('停止', async () => {
+      stop.disabled = true;
+      try {
+        await api((task.id === 'face_setup' ? 'faces/setup' : task.id) + '/cancel', 'POST');
+        notify('已请求停止' + task.name);
+        emit('poll');
+        await pollMonitor(refreshTasks);
+      } finally {
+        stop.disabled = false;
+      }
+    }, 'btn-danger');
+    stop.setAttribute('aria-label', '停止' + task.name);
+    row.append(el('strong', task.name), badge, detail, meter, stop);
+    list.append(row);
+    rows.set(task.id, { row, badge, detail, meter, stop });
+  }
+  return async () => {
+    try {
+      const data = await api('tasks/status');
+      const slots = data.scheduler_claims.reduce((sum, claim) => sum + claim.count, 0);
+      activity.textContent = (data.playback_active ? '播放中，低优先级任务正在让步' : '当前无播放活动') +
+        ' · 占用 ' + slots + ' 个调度槽位';
+      for (const task of data.tasks) {
+        if (!rows.has(task.id)) addRow(task);
+        const { row, badge, detail, meter, stop } = rows.get(task.id);
+        row.classList.toggle('running', task.running);
+        const yielding = data.playback_active && ['duplicates', 'faces', 'watcher'].includes(task.id);
+        badge.textContent = task.running ? (yielding ? '播放让步中' : '运行中') : '空闲';
+        const count = task.total ? task.done + '/' + task.total + ' · ' + task.progress + '%' : '';
+        detail.textContent = [task.detail, count].filter(Boolean).join(' · ');
+        meter.hidden = !task.running || !task.total;
+        meter.value = task.progress;
+        stop.hidden = !task.cancellable;
+      }
+    } catch (error) {
+      activity.textContent = '任务状态同步失败，稍后重试 · ' + error.message;
+    }
+  };
+}
+
+const refreshTasks = monitorTasks(card(maintenance, '后台任务队列监控'));
 const history = card(maintenance, '启动与播放记录');
 const loadScan = savedSwitch(history, '启动自动扫描', '主机启动后在后台增量扫描所有片库目录。',
   async value => (await (value === undefined ? api('settings/preferences') :
@@ -137,8 +192,8 @@ history.append(settingRow('清除播放记录与断点', '保留收藏、标签�
     notify('已清除播放记录与断点');
   })));
 if (isDesktop) {
-  savedSwitch(card(appearance, '窗口行为'), '关闭窗口最小化到托盘',
-    '默认保留后台服务。关闭此项后，关闭窗口将退出映库。',
+  savedSwitch(card(appearance, '窗口行为'), '关闭窗口时最小化到托盘',
+    '默认关闭。关闭后点击右上角 × 将直接退出应用，开启后保留后台服务。',
     closeToTray)();
   const toggle = el('input', undefined, 'switch');
   toggle.type = 'checkbox';
@@ -205,6 +260,82 @@ card(maintenance).append(settingRow('重复影片检测', '核对相同文件或
   btn('重复影片', openDuplicates, '', 'copies')));
 const capacity = card(maintenance);
 const loadSprites = spriteSettings(card(maintenance));
+
+function hostLogs(panel) {
+  const controls = el('div', '', 'log-controls');
+  const level = el('select');
+  level.setAttribute('aria-label', '日志级别');
+  level.add(new Option('全部级别', ''));
+  for (const name of ['DEBUG', 'INFO', 'WARNING', 'ERROR', 'CRITICAL']) level.add(new Option(name, name));
+  const output = el('pre', '正在读取日志…', 'log-output');
+  output.tabIndex = 0;
+  output.setAttribute('aria-label', '主机日志内容');
+  const error = el('small');
+  let after = 0;
+  let entries = [];
+  const copy = btn('复制日志', () => copyText(output.textContent, '复制主机日志'));
+  copy.disabled = true;
+  const clear = btn('清空视图', () => {
+    entries = [];
+    render();
+  });
+  controls.append(level, clear, copy);
+  panel.append(el('summary', '实时主机日志'), controls, error, output);
+  level.onchange = render;
+  panel.ontoggle = syncMonitoring;
+
+  function render() {
+    const follow = output.scrollHeight - output.scrollTop - output.clientHeight < 8;
+    const lines = entries.filter(item => !level.value || item.level === level.value).map(item =>
+      [new Date(item.ts).toLocaleTimeString(), item.level, item.logger, item.message].join('  '));
+    copy.disabled = !lines.length;
+    output.textContent = lines.join('\n') || '暂无符合条件的日志';
+    if (follow) output.scrollTop = output.scrollHeight;
+  }
+
+  return async () => {
+    try {
+      const data = await api('logs?after=' + after + '&limit=300');
+      error.textContent = '';
+      if (data.next_after < after) entries = [];
+      if (data.items.length || after !== data.next_after || !after) {
+        entries = entries.concat(data.items).slice(-300);
+        render();
+      }
+      after = data.next_after;
+    } catch (e) {
+      error.textContent = e.message;
+    }
+  };
+}
+
+const logs = el('details', '', 'setting-card host-logs');
+maintenance.append(logs);
+const refreshLogs = hostLogs(logs);
+let monitorTimer;
+const loading = new Set();
+async function pollMonitor(refresh) {
+  if (loading.has(refresh)) return;
+  loading.add(refresh);
+  try {
+    await refresh();
+  } finally {
+    loading.delete(refresh);
+  }
+}
+
+function syncMonitoring() {
+  clearInterval(monitorTimer);
+  if (center.hidden || maintenance.hidden || document.hidden) return;
+  const tick = () => {
+    pollMonitor(refreshTasks);
+    if (logs.open) pollMonitor(refreshLogs);
+  };
+  tick();
+  monitorTimer = setInterval(tick, 1500);
+}
+document.addEventListener('visibilitychange', syncMonitoring);
+
 let storageRequest = 0;
 async function storage() {
   const ticket = ++storageRequest;
@@ -398,8 +529,12 @@ function setupRoots() {
   return safe(refreshRoots);
 }
 
+const facePreparation = card(faces, '步骤 1 · 离线环境与模型准备');
+facePreparation.querySelector('h3').id = 'face-preparation';
+facePreparation.setAttribute('role', 'region');
+facePreparation.setAttribute('aria-labelledby', 'face-preparation');
 const refreshFaces = faceSettings(
-  card(faces, '步骤 1 · 离线环境与模型准备'),
+  facePreparation,
   card(faces, '步骤 2 · 开启模块与扫描'),
   card(faces, '步骤 3 · 人物相册与隐私清理')
 );
@@ -426,6 +561,7 @@ export function chooseFirstRoot() {
 }
 $('#back').onclick = () => {
   center.hidden = true;
+  syncMonitoring();
   password.replaceChildren();
   library.hidden = false;
   window.scrollTo(0, scroll);

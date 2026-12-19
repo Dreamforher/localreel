@@ -9,6 +9,7 @@ const fav = $('#fav');
 const tags = $('.tags');
 let expanded = false;
 const excluded = new Set();
+const anyTags = new Set();
 const form = $('#advanced');
 const played = form.elements.played_state;
 
@@ -64,6 +65,7 @@ function clearFilters() {
   form.reset();
   form.elements.min_duration.disabled = form.elements.max_duration.disabled = false;
   excluded.clear();
+  anyTags.clear();
   search.value = '';
   fav.checked = false;
   $('#layer').checked = false;
@@ -127,7 +129,7 @@ export function drawChips() {
       }
     });
   }
-  for (const [set, prefix] of [[state.selected, '标签'], [excluded, '排除']]) {
+  for (const [set, prefix] of [[state.selected, '标签'], [anyTags, '任一标签'], [excluded, '排除']]) {
     for (const name of set) chip(prefix + ' · ' + name, () => {
       set.delete(name);
       drawTags();
@@ -144,6 +146,10 @@ const sortLabels = {
   'name.desc': '名称降序',
   'mtime.desc': '最近修改',
   'mtime.asc': '最早修改',
+  'created_at.desc': '最近入库',
+  'created_at.asc': '最早入库',
+  'resolution.desc': '分辨率降序',
+  'resolution.asc': '分辨率升序',
   'size.desc': '大小降序',
   'size.asc': '大小升序',
   'last_played_at.desc': '最近播放',
@@ -189,7 +195,9 @@ export function filterTag(name) {
 }
 
 function toggle(name, set = state.selected) {
+  if (set === state.selected && anyTags.has(name)) set = anyTags;
   if (!set.delete(name)) {
+    anyTags.delete(name);
     (set === excluded ? state.selected : excluded).delete(name);
     set.add(name);
   }
@@ -199,6 +207,7 @@ function toggle(name, set = state.selected) {
 
 export function removeTagFilter(name) {
   state.selected.delete(name);
+  anyTags.delete(name);
   excluded.delete(name);
 }
 
@@ -215,7 +224,7 @@ function drawTags() {
     const exclude = btn('', () => toggle(name, excluded), '', 'minus');
     exclude.title = '排除 ' + name;
     exclude.setAttribute('aria-label', exclude.title);
-    include.setAttribute('aria-pressed', state.selected.has(name));
+    include.setAttribute('aria-pressed', state.selected.has(name) || anyTags.has(name));
     exclude.setAttribute('aria-pressed', excluded.has(name));
     row.append(include, exclude);
     tags.append(row);
@@ -227,7 +236,7 @@ function drawTags() {
   if (!known.length) tags.append(el('small', '暂无标签'));
   const picks = $('#tag-picks');
   picks.replaceChildren();
-  for (const [set, prefix] of [[state.selected, '#'], [excluded, '−']]) {
+  for (const [set, prefix] of [[state.selected, '#'], [anyTags, '任一 #'], [excluded, '−']]) {
     for (const name of set) {
       const chip = btn(prefix + ' ' + name + ' ×', () => toggle(name, set),
         set === excluded ? 'negative' : 'positive');
@@ -259,7 +268,7 @@ function renderMatches() {
     for (const [set, action] of [[state.selected, '包含'], [excluded, '排除']]) {
       const b = btn(action, () => toggle(name, set), set === excluded ? 'negative' : 'positive');
       b.setAttribute('aria-label', action + ' ' + name);
-      b.setAttribute('aria-pressed', set.has(name));
+      b.setAttribute('aria-pressed', set.has(name) || (set === state.selected && anyTags.has(name)));
       if (focused === b.ariaLabel) refocus = b;
       row.append(b);
     }
@@ -283,6 +292,7 @@ function restoreSmart({ filters, sort }) {
   }
   form.elements.min_duration.disabled = form.elements.max_duration.disabled = !!filters.duration_unknown;
   for (const tag of filters.tags || []) state.selected.add(tag);
+  for (const tag of filters.any_tags || []) anyTags.add(tag);
   for (const tag of filters.exclude_tags || []) excluded.add(tag);
   setSort(sort === 'random' ? 'random.asc' : sort.replace(/_(asc|desc)$/, '.$1'));
   drawTags();
@@ -294,7 +304,7 @@ export function currentQuery() {
     include_subfolders: !$('#layer').checked,
     folder: scope?.folder ?? state.folder,
   });
-  for (const tag of scope?.any_tags || []) p.append('any_tags', tag);
+  for (const tag of anyTags) p.append('any_tags', tag);
   const root = scope?.root_id ?? state.root;
   if (root !== null) p.set('root_id', root);
   emit('query', p);
